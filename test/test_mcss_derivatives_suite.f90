@@ -91,7 +91,7 @@ contains
       model%state%eps_p_eq = 0.0_wp
 
       model%yield_tol = 1.0e-8_wp
-      model%max_iters = 0
+      model%max_substeps = 0
       model%dt_min    = 1.0e-9_wp
    end function make_model
 

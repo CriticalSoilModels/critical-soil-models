@@ -16,7 +16,9 @@
 !    9:  factor     softening rate shape parameter [-]
 !   10:  (integrator flag — consumed by umat_mcss, not stored here)
 !   11:  yield_tol
-!   12:  max_iters
+!   12:  max_substeps  substep attempts (accepted + rejected) per increment before
+!                      the integrator stops; 0 = DEFAULT_MAX_SUBSTEPS. NOT the legacy
+!                      meaning (legacy: retries within one substep), see departure 5.
 !   13:  dt_min
 !
 !   Optional Abbo & Sloan smoothing (14–19):
@@ -43,6 +45,9 @@
 !      state. Legacy returns dEpsPEq/dEpsP = 0 when eps_q < 1e-11, so its first
 !      plastic step from a virgin state has no softening in the consistency condition.
 !   4. STATEV has 10 entries (legacy: 9). Input files must allocate the extra slot.
+!   5. PROPS(12) is the TOTAL number of substep attempts per increment (accepted +
+!      rejected). Legacy used it as the retry limit within a single substep, so
+!      legacy values (e.g. 10) are far too small here; use 0 for the default.
 ! ---------------------------------------------------------------------------
 !
 ! STATEV layout (10 entries):
@@ -70,7 +75,7 @@ module mod_mcss_model
       type(mcss_params_t) :: params
       type(mcss_state_t)  :: state
       real(wp) :: yield_tol
-      integer  :: max_iters
+      integer  :: max_substeps   !! Substep attempts per increment (0 = integrator default)
       real(wp) :: dt_min
    contains
       procedure :: yield_fn          => mcss_yield_fn_method
@@ -103,7 +108,7 @@ contains
       model%params%psi_res  = props(8) * DEG_TO_RAD
       model%params%factor   = props(9)
       model%yield_tol       = props(11)
-      model%max_iters       = int(props(12))
+      model%max_substeps    = int(props(12))
       model%dt_min          = props(13)
 
       model%params%as_params = mcss_as_params_from_props(props)

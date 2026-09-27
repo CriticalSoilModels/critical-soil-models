@@ -6,21 +6,36 @@ module mod_euler_substep
    use mod_csm_kinds, only: wp
    use mod_csm_model, only: csm_model_t
    implicit none
+   private
 
    ! ---------------------------------------------------------------------------
    ! Integration control parameters — tolerances and step-size limits.
-   ! Callers can override individual fields; defaults are used for omitted ones.
+   ! Every field has a default, so callers set only what they need, e.g.
+   !    integrator_params_t(ftol=1.0e-6_wp, max_substeps=500)
    ! ---------------------------------------------------------------------------
+   integer,  parameter :: DEFAULT_MAX_SUBSTEPS = 1000
+   real(wp), parameter :: DEFAULT_MAX_GROWTH   = 2.0_wp   ! Sloan et al. (2001)
+
    type :: integrator_params_t
-      real(wp) :: ftol    !! Yield surface tolerance [stress units]
-      real(wp) :: stol    !! Relative stress error tolerance for substepping [-]
-      real(wp) :: dt_min  !! Minimum pseudo-time sub-step (prevents infinite loop)
+      real(wp) :: ftol         = 1.0e-8_wp  !! Yield surface tolerance [stress units]
+      real(wp) :: stol         = 1.0e-4_wp  !! Relative stress error tolerance for substepping [-]
+      real(wp) :: dt_min       = 1.0e-9_wp  !! Minimum pseudo-time substep [-]
+      integer  :: max_substeps = DEFAULT_MAX_SUBSTEPS
+         !! Substep attempts (accepted + rejected) before the integration fails
+      real(wp) :: max_growth   = DEFAULT_MAX_GROWTH
+         !! Largest factor a substep may grow by after an accepted step [-]
    end type integrator_params_t
 
-   type(integrator_params_t), parameter :: DEFAULT_INTEGRATOR_PARAMS = &
-      integrator_params_t(ftol=1.0e-8_wp, stol=1.0e-4_wp, dt_min=1.0e-9_wp)
+   type(integrator_params_t), parameter :: DEFAULT_INTEGRATOR_PARAMS = integrator_params_t()
 
+   ! Safety factor on the optimal step-size estimate, and floor on the error
+   ! estimate so a zero error does not divide by zero.
+   real(wp), parameter :: STEP_SAFETY = 0.9_wp
+   real(wp), parameter :: ERR_FLOOR   = 1.0e-12_wp
+
+   public :: euler_substep
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
+   public :: DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH
 
 contains
 
@@ -34,11 +49,12 @@ contains
       real(wp) :: stiff_e(6,6)
       real(wp) :: sig_tr(6), F
       real(wp) :: alpha_ep
-      real(wp) :: t_sub, dt_sub, err_rel
+      real(wp) :: t_sub, dt_sub, err_rel, growth
       real(wp) :: sig_t(6), deps_ep(6)
       real(wp) :: dsig_1(6), dsig_2(6), deps_p1(6), deps_p2(6)
       real(wp), allocatable :: saved(:)
       logical  :: step_failed
+      integer  :: n_attempts
 
       if (present(iparams)) then
          p = iparams
@@ -75,8 +91,16 @@ contains
       t_sub       = 0.0_wp
       dt_sub      = 1.0_wp
       step_failed = .false.
+      n_attempts  = 0
 
       do while (t_sub < 1.0_wp)
+
+         ! Every attempt counts, accepted or rejected: a run of rejections at
+         ! dt_min is exactly the case this guard must catch.
+         n_attempts = n_attempts + 1
+         if (n_attempts > p%max_substeps) then
+            error stop "euler_substep: max_substeps exceeded before reaching the end of the increment"
+         end if
 
          sig_t = sig
 
@@ -88,10 +112,11 @@ contains
          call model%restore(saved)
 
          err_rel = 0.5_wp * norm2(dsig_1 - dsig_2) &
-                   / max(norm2(sig_t + 0.5_wp*(dsig_1 + dsig_2)), 1.0e-12_wp)
+                   / max(norm2(sig_t + 0.5_wp*(dsig_1 + dsig_2)), ERR_FLOOR)
 
          if (err_rel > p%stol) then
-            dt_sub      = max(0.9_wp * sqrt(p%stol/err_rel) * dt_sub, p%dt_min)
+            ! Reject: shrink toward the size the error estimate predicts will pass
+            dt_sub      = max(STEP_SAFETY * sqrt(p%stol/err_rel) * dt_sub, p%dt_min)
             step_failed = .true.
          else
             sig = sig_t + 0.5_wp * (dsig_1 + dsig_2)
@@ -100,13 +125,16 @@ contains
             F = model%yield_fn(sig)
             if (abs(F) > p%ftol) call correct_drift(model, sig, stiff_e, p%ftol)
 
-            t_sub  = t_sub + dt_sub
-            dt_sub = min(0.9_wp * sqrt(p%stol / max(err_rel, 1.0e-12_wp)) * dt_sub, &
-                         1.0_wp - t_sub)
-            if (step_failed) then
-               dt_sub      = min(dt_sub, 1.0_wp - t_sub)
-               step_failed = .false.
-            end if
+            t_sub = t_sub + dt_sub
+
+            ! Accept: grow by the predicted factor, capped at max_growth. A tiny
+            ! error estimate would otherwise allow ~1e4x growth and a reject/retry
+            ! cycle. Right after a rejection, do not grow at all (Sloan et al. 2001).
+            growth = min(STEP_SAFETY * sqrt(p%stol / max(err_rel, ERR_FLOOR)), p%max_growth)
+            if (step_failed) growth = min(growth, 1.0_wp)
+            step_failed = .false.
+
+            dt_sub = min(growth * dt_sub, 1.0_wp - t_sub)
          end if
 
       end do

@@ -74,6 +74,7 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    iparams%ftol    = model%yield_tol
    iparams%stol    = 1.0e-4_wp
    iparams%dt_min  = model%dt_min
+   if (model%max_substeps > 0) iparams%max_substeps = model%max_substeps
    call mcss_load_state(model, STATEV)
 
    ! -----------------------------------------------------------------------
@@ -98,7 +99,7 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    !    and model are unaware this iteration is happening.
    ! -----------------------------------------------------------------------
    if (ptype == PROBLEM_PLANE_STRESS) then
-      call enforce_plane_stress(model, sig6, dstran6, PROPS(11))
+      call enforce_plane_stress(model, sig6, dstran6, iparams)
    end if
 
    ! -----------------------------------------------------------------------
@@ -135,10 +136,10 @@ contains
    !   Given sig_33 = f(eps_33), solve f(eps_33) = 0 by Newton's method.
    !   Jacobian df/d(eps_33) approximated from the elastic stiffness column.
    ! ==========================================================================
-   subroutine enforce_plane_stress(mdl, sig6_ps, dstran6_ps, ftol)
-      class(mcss_model_t), intent(inout) :: mdl
-      real(wp),            intent(inout) :: sig6_ps(6), dstran6_ps(6)
-      real(wp),            intent(in)    :: ftol
+   subroutine enforce_plane_stress(mdl, sig6_ps, dstran6_ps, ip)
+      class(mcss_model_t),       intent(inout) :: mdl
+      real(wp),                  intent(inout) :: sig6_ps(6), dstran6_ps(6)
+      type(integrator_params_t), intent(in)    :: ip
 
       integer,  parameter :: MAX_ITER = 20
       real(wp), parameter :: TOL = 1.0e-10_wp
@@ -162,8 +163,7 @@ contains
          dstran_trial = dstran6_ps
 
          call mdl%snapshot(state_saved)
-         call euler_substep(mdl, sig_trial, dstran_trial, &
-                            iparams=integrator_params_t(ftol=ftol, stol=1.0e-4_wp, dt_min=1.0e-9_wp))
+         call euler_substep(mdl, sig_trial, dstran_trial, iparams=ip)
          call mdl%restore(state_saved)
 
          ! Check sig_33

@@ -36,6 +36,9 @@ fixed flow direction). Decided 2026-09-27. The same list is in the header of #co
        [Exact rate $epsilon_q ("dev" bold(m))$ at every state],
        [Correct consistency condition from a virgin state. See @sec-rate.],
   [4], [9 state variables], [10 state variables], [Consequence of \#1. See @sec-statev.],
+  [5], [`PROPS(12)`: retry limit *within one* substep],
+       [`PROPS(12)`: *total* substep attempts per increment (accepted + rejected); 0 = default 1000],
+       [A per-increment cap is what stops a stuck integration. Legacy values (e.g. 10) are far too small; use 0. See @sec-substep.],
 )
 
 = Conventions <sec-conventions>
@@ -191,7 +194,7 @@ $ d F = (partial F)/(partial bold(sigma)) dot d bold(sigma) + (partial F)/(parti
 Solving for $d lambda$ with $bold(n) = partial F \/ partial bold(sigma)$:
 $ d lambda = (bold(n) dot bold(D)^e d bold(epsilon))/(bold(n) dot bold(D)^e bold(m) - H), quad
   H := (partial F)/(partial bold(kappa)) dot (d bold(kappa))/(d lambda) = lr((d F)/(d lambda)|)_(bold(sigma) "fixed") $ <H-def>
-This matches #code("euler_substep.f90:138"). $H > 0$ means $F$ grows with plastic flow at fixed stress,
+This matches #code("euler_substep.f90:166"). $H > 0$ means $F$ grows with plastic flow at fixed stress,
 i.e. the surface shrinks: *softening*. The last form of @H-def is what the FD check measures.
 For MCSS ($psi$ evolves but does not enter $F$):
 $ H = ( (partial F)/(partial c) (d c)/(d epsilon_q^p) + (partial F)/(partial phi) (d phi)/(d epsilon_q^p) ) (d epsilon_q^p)/(d lambda) quad arrow.l #code("line 208") $ <H-chain>
@@ -242,24 +245,83 @@ compressive range.
 Layout defined only in `mcss_load_state` / `mcss_save_state` (#code("mcss_model.f90")). Legacy
 initialises the state to peak values at `KSTEP = 1`, `KINC = 1`.
 
-= Stress integration
+= Stress integration <sec-integration>
 
-The new model uses the generic modified-Euler integrator (#code("src/integrators/euler_substep.f90")),
-which calls only the deferred procedures of `csm_model_t`. Legacy offers two schemes, selected by
-`PROPS(10)`; they are recorded here for comparison.
+The new model uses the generic modified-Euler integrator with automatic substepping
+(#code("src/integrators/euler_substep.f90"), after Sloan et al. 2001). It calls only the deferred procedures
+of `csm_model_t`, so nothing here is MCSS-specific. Control parameters live in `integrator_params_t`;
+every field has a default:
 
-*Legacy 0: modified Euler substepping.*
-+ Elastic predictor: $bold(sigma)_"trial" = bold(sigma) + bold(D)^e Delta bold(epsilon)$.
-+ If $F(bold(sigma)_"trial") > "FTOL"$: find the elastic–plastic split $alpha$ with the *Pegasus method*
-  (secant iteration, max 1000 iterations).
-+ Substep the plastic integration with error control.
-+ Apply *end-of-step drift correction* (consistent correction, fallback to normal correction).
+#table(
+  columns: (auto, auto, 1fr),
+  table.header([*Field*], [*Default*], [*Meaning*]),
+  [`ftol`], [$10^(-8)$], [yield surface tolerance (MCSS: `PROPS(11)`)],
+  [`stol`], [$10^(-4)$], [relative stress error tolerance per substep],
+  [`dt_min`], [$10^(-9)$], [smallest pseudo-time substep (MCSS: `PROPS(13)`)],
+  [`max_substeps`], [1000], [substep *attempts*, accepted + rejected, before `error stop` (MCSS: `PROPS(12)`, 0 = default)],
+  [`max_growth`], [2], [largest substep growth factor after an accepted step],
+)
 
-The new integrator follows the same steps generically (replacing legacy's `DetermineDSigAndDEpsP`), but
-is not a faithful port: its Pegasus split (`find_yield_intersection`) is capped at 50 iterations, and
-its drift correction (`correct_drift`) omits $H$ from the denominator and has no normal-correction
-fallback or convergence check. It also has no substep cap, so a step that fails at `dt_min` loops
-forever (review finding, not yet fixed).
+== Algorithm <sec-substep>
+
++ *Elastic predictor*: $bold(sigma)_"tr" = bold(sigma) + bold(D)^e Delta bold(epsilon)$. If $F(bold(sigma)_"tr") < "ftol"$ the step is elastic.
++ *Elastic–plastic split* (line 83): find $alpha in [0, 1]$ with $F(bold(sigma) + alpha bold(D)^e Delta bold(epsilon)) = 0$ by the
+  Pegasus method. The plastic part is $Delta bold(epsilon)_"ep" = (1 - alpha) Delta bold(epsilon)$, integrated over pseudo-time $T in [0, 1]$.
++ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 147) solves the consistency condition
+  @H-def for $d lambda >= 0$ and returns $Delta bold(sigma) = bold(D)^e (Delta bold(epsilon) - d lambda thin bold(m))$. Two estimates:
+  $ Delta bold(sigma)_1 = Delta bold(sigma)(bold(sigma), bold(kappa)), quad
+    Delta bold(sigma)_2 = Delta bold(sigma)(bold(sigma) + Delta bold(sigma)_1, bold(kappa) + Delta bold(kappa)_1), quad
+    Delta bold(epsilon) = Delta T thin Delta bold(epsilon)_"ep" $
+  The state is snapshotted before and restored after the second estimate, so a rejected substep
+  leaves no trace.
++ *Error estimate* (line 114):
+  $ R = (1/2 norm(Delta bold(sigma)_1 - Delta bold(sigma)_2)) / max(norm(bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)), 10^(-12)) $ <err>
++ *Reject* if $R > "stol"$ (line 117): shrink toward the size the estimate predicts will pass,
+  $ Delta T arrow.l max(q Delta T, Delta T_min), quad q = 0.9 sqrt("stol" \/ R) $ <shrink>
++ *Accept* otherwise: $bold(sigma) arrow.l bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)$, advance the state by the average plastic
+  strain, drift-correct if $|F| > "ftol"$, $T arrow.l T + Delta T$, then (lines 133–137)
+  $ Delta T arrow.l min(g Delta T, 1 - T), quad
+    g = cases(min(q, 1) & "if the previous attempt was rejected",
+              min(q, g_max) & "otherwise") $ <grow>
+  with $q$ from @shrink evaluated with $max(R, 10^(-12))$ and $g_max$ = `max_growth`.
++ *Attempt cap* (line 101): every attempt, accepted or rejected, counts toward `max_substeps`. When
+  it is exceeded the integration stops with `error stop`. This is what catches a step that keeps
+  failing at $Delta T_min$ (@shrink cannot shrink it further), which previously looped forever.
+
+== Why the growth cap
+
+Growth is not needed for correctness: error control rejects any substep that is too inaccurate. The
+cap is about not wasting work and not over-trusting @err.
+- *Reject/retry cycles.* Without the cap, $q$ in @grow is unbounded as $R -> 0$: with the
+  $10^(-12)$ floor, $q = 0.9 sqrt(10^(-4) \/ 10^(-12)) approx 9000$. The next substep then takes the whole remaining
+  increment, fails, and is recomputed smaller. Each failure costs two stress evaluations plus a
+  snapshot and restore, all discarded.
+- *A small $R$ can be a coincidence.* $R$ compares two estimates at the start and end of the substep;
+  they can agree while both being poor, for instance when the path crosses the Abbo–Sloan transition
+  $theta_T$ or during the fast early part of exponential softening. A small $R$ on one substep says
+  little about a substep thousands of times larger. Capping growth at $g_max = 2$ (Sloan et al. 2001;
+  legacy uses 1.1) keeps each substep within a factor of two of a size that has been shown to work.
+- *No growth right after a rejection* (Sloan et al. 2001). The previous code intended this but its
+  guard, `dt_sub = min(dt_sub, 1 - t_sub)`, repeated the line before it and did nothing. Fixed
+  2026-09-27.
+
+== Known gaps
+
+- `correct_drift` (line 213) omits $H$ from its denominator and has no normal-correction fallback or
+  convergence check; legacy's `EndOfStepCorrection` has both.
+- `find_yield_intersection` (line 177) is capped at 50 Pegasus iterations (legacy: 1000) and returns
+  $alpha = 0$ whenever the start point is on the surface, without checking for elastic unloading.
+- Failure is an `error stop`, which ends the analysis. Returning a status so the UMAT can set
+  `PNEWDT < 1` (let the solver cut the step) is a possible later change.
+
+== Legacy schemes (for comparison)
+
+Legacy offers two schemes, selected by `PROPS(10)`.
+
+*Legacy 0: modified Euler substepping.* Same structure as above: elastic predictor, Pegasus split
+(max 1000 iterations), substepping with error control, end-of-step drift correction (consistent
+correction, fallback to normal correction). Its step-size factor is limited to $[0.1, 1.1]$, and
+`PROPS(12)` caps the retries *within* a substep (departure 5).
 
 *Legacy 1: Ortiz–Simo (return mapping).* Gradient descent from the elastic predictor back to the yield surface:
 $ d lambda = F / (bold(n) dot bold(D)^e bold(m) - H), quad
@@ -320,10 +382,36 @@ All 43 tests in the full suite pass under LFortran 0.61 and gfortran 15.2 with i
 non-proportional (analytic 992.47 vs FD 110.60, fixed by @sec-accumulated) and cohesionless
 (analytic NaN vs FD 1000.57, fixed by @dFdc).
 
+= Single-element tests <sec-single-element>
+
+#code("test/test_mcss_single_element_suite.f90") drives MCSS through the full integrator
+(`integrate_stress` → `euler_substep`) from an isotropic start $p_0 = -100$ kPa, same material as the FD
+checks, strain increments of $10^(-4)$. After *every* increment it checks the path-independent invariants:
+stress and state finite; $epsilon_q^p$ non-decreasing; $c, phi, psi$ non-increasing and not below residual;
+an elastic increment ends with $F < "ftol"$, a plastic one with $|F| < 10^(-6)$ kPa.
+
+#table(
+  columns: (auto, 1fr, auto),
+  table.header([*Test*], [*Path*], [*Extra check*]),
+  [simple shear], [$gamma_12$ to 0.1, all other strains zero], [ends within 1% of residual $c$],
+  [isochoric compression], [$Delta bold(epsilon) = [-1, 1/2, 1/2, 0, 0, 0] times 10^(-4)$, 1000 increments], [ends within 1% of residual $c$],
+  [cyclic simple shear], [$gamma_12$: $0 -> 0.02 -> -0.02 -> 0.02$], [reverse yielding occurs; $epsilon_q^p > 1.5 thin epsilon_q (bold(epsilon)^p)$],
+)
+
+All pass under both compilers (46 tests in total). *Sensitivity* (mutation checks, 2026-09-27): restoring the
+total-strain softening law fails the cyclic test at the first reverse yielding ("eps_p_eq decreased"),
+while the monotonic tests still pass, as expected, since the laws agree there; disabling drift
+correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first plastic increments.
+
+Not yet covered: plane stress (wrapper bug, see Open items), stress-controlled (drained triaxial)
+paths, and the `max_substeps` `error stop`, which cannot be exercised in-process.
+
 = Open items
 
 + Add an outer-region ($|theta| >= theta_T$) case for $H$.
-+ Single-element driver tests (triaxial, simple shear, cyclic shear) through the full integrator.
++ Fix plane stress in #code("umat_mcss.f90"): `enforce_plane_stress` returns an integrated stress that step 6 integrates again.
++ Drained (stress-controlled lateral) triaxial single-element test.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
 + Port the Ortiz–Simo return mapping.
++ Drift correction with $H$ and a fallback; Pegasus unloading check (@sec-integration, Known gaps).
