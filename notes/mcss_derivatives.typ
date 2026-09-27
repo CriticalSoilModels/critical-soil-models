@@ -1,22 +1,8 @@
-#set document(title: "MCSS derivative notes")
-#set page(margin: 2.2cm, numbering: "1")
-#set text(size: 10.5pt)
-#set heading(numbering: "1.1")
-#set math.equation(numbering: "(1)")
-#show raw: set text(size: 9pt)
-
-#let code(path) = raw(path)
-#let status(s, col) = box(fill: col.lighten(80%), inset: (x: 4pt, y: 2pt), radius: 2pt, text(fill: col.darken(30%), weight: "bold", s))
-#let verified = status("VERIFIED BY FD", green)
-#let failing = status("FAILS FD CHECK", red)
-#let proposed = status("PROPOSED — NOT YET IN CODE", orange)
-#let departure = status("DEPARTS FROM LEGACY", purple)
-
-#align(center)[
-  #text(size: 16pt, weight: "bold")[Mohr–Coulomb Strain Softening: derivative notes]
-  #v(2pt)
-  Started 2026-09-27 · branch `architecture-prototype`
-]
+#import "template.typ": *
+#show: note.with(
+  title: "Mohr–Coulomb Strain Softening: derivative notes",
+  subtitle: [Started 2026-09-27 · branch `architecture-prototype`],
+)
 
 These notes derive every derivative used by the MCSS model and tie each equation
 to the line of code that implements it, so the math can be checked against the
@@ -35,7 +21,7 @@ The new-architecture MCSS deliberately differs from the legacy implementation
 (#code("legacy/mohr_coulomb_ss/")). *Results will not match legacy except on monotonic, shear-free
 paths* (e.g. axisymmetric triaxial compression with a fixed flow direction). Decided 2026-09-27.
 The same list appears in the header of #code("mcss_model.f90") and at the top of
-#code("legacy/mohr_coulomb_ss/MCSS_NOTES.md").
+#code("legacy/mohr_coulomb_ss/MCSS_NOTES.typ").
 
 #table(
   columns: (auto, 1fr, 1fr, 1.3fr),

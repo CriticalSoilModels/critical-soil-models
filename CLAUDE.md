@@ -71,6 +71,20 @@ See `ARCHITECTURE.md` for full design notes. Summary:
 | MC with strain rate | `src/models/mohr_coulomb_sr/` | Legacy + new arch in progress |
 | NorSand | `src/models/norsand/` | In development, no unit tests yet |
 
+### Math and physics notes (typst)
+
+Derivations and model physics are written in typst, not Markdown, and compiled to a PDF next to
+each source after every edit. Shared styling lives in `notes/template.typ`; compile from the repo
+root so imports resolve:
+
+```bash
+typst compile --root . notes/mcss_derivatives.typ                   # -> notes/mcss_derivatives.pdf
+typst compile --root . legacy/mohr_coulomb_ss/MCSS_NOTES.typ        # -> MCSS_NOTES.pdf
+```
+
+Tie each equation to the `file:line` it verifies, and keep those references current.
+Software design docs (`ARCHITECTURE.md`, `CONVENTIONS.md`, `TODO.md`) stay in Markdown.
+
 ### Key Files
 
 - `fpm.toml` — build configuration; `stdlib` dependency path is `../../stdlib`
