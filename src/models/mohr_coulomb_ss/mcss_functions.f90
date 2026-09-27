@@ -13,7 +13,7 @@ module mod_mcss_functions
    use mod_stress_invariants,  only: calc_sig_inv, calc_J_inv
    use mod_voigt_utils,        only: calc_dev_stress
    use mod_strain_invariants,  only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
-   use mod_stress_invar_deriv, only: calc_dp_by_dsig
+   use mod_stress_invar_deriv, only: calc_dp_by_dsig, calc_dJ_by_dsig, calc_dJ3_by_dsig
    implicit none
    private
 
@@ -274,7 +274,7 @@ contains
       real(wp) :: dF_by_dsig(6)
 
       real(wp) :: sin_angle, K, dK_dlode_val, a, a_sphi_sq, jk_over_H
-      real(wp) :: cos_3lode, tan_3lode, j2, j2_third, inv_2J
+      real(wp) :: cos_3lode, tan_3lode, j2
       real(wp) :: dF_dp, dF_dJ, dF_dJ3
       real(wp) :: dp_by_dsig(6), dJ_by_dsig(6), dJ3_by_dsig(6)
 
@@ -291,23 +291,9 @@ contains
       tan_3lode = s3ta / cos_3lode
 
       ! dp/dsig == dp/ds: mean stress is independent of deviatoric stress
-      dp_by_dsig = calc_dp_by_dsig()
-
-      if (J > 1.0e-4_wp) then
-         inv_2J = 0.5_wp / J
-      else
-         inv_2J = 0.0_wp
-      end if
-      dJ_by_dsig = [inv_2J*dev(1),         inv_2J*dev(2),         inv_2J*dev(3), &
-                    2.0_wp*inv_2J*dev(4),   2.0_wp*inv_2J*dev(5),  2.0_wp*inv_2J*dev(6)]
-
-      j2_third       = ONE_THIRD * j2
-      dJ3_by_dsig(1) = dev(2)*dev(3) - dev(5)**2 + j2_third
-      dJ3_by_dsig(2) = dev(1)*dev(3) - dev(6)**2 + j2_third
-      dJ3_by_dsig(3) = dev(1)*dev(2) - dev(4)**2 + j2_third
-      dJ3_by_dsig(4) = 2.0_wp*(dev(5)*dev(6) - dev(3)*dev(4))
-      dJ3_by_dsig(5) = 2.0_wp*(dev(6)*dev(4) - dev(1)*dev(5))
-      dJ3_by_dsig(6) = 2.0_wp*(dev(4)*dev(5) - dev(2)*dev(6))
+      dp_by_dsig  = calc_dp_by_dsig()
+      dJ_by_dsig  = calc_dJ_by_dsig(dev, J)
+      dJ3_by_dsig = calc_dJ3_by_dsig(dev)
 
       jk_over_H = J * K / sqrt(j2*K*K + a_sphi_sq)
 

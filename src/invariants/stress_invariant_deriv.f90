@@ -55,6 +55,22 @@ contains
 
    end function calc_dJ2_by_dsig
 
+   pure function calc_dJ_by_dsig(dev, J) result(dJ_by_dsig)
+      !! dJ/dσ where J = sqrt(J₂).
+      !! Returns zero vector when J is below threshold (derivative undefined at J=0).
+      real(wp), intent(in) :: dev(6), J
+      real(wp) :: dJ_by_dsig(6)
+
+      real(wp), parameter :: J_THRESHOLD = 1.0e-4_wp
+
+      if (J > J_THRESHOLD) then
+         dJ_by_dsig = calc_dJ2_by_dsig(dev) / (2.0_wp * J)
+      else
+         dJ_by_dsig = 0.0_wp
+      end if
+
+   end function calc_dJ_by_dsig
+
    pure function calc_dJ3_by_dsig(dev) result(dJ3_by_dsig)
       real(wp), intent(in) :: dev(6)
       real(wp) :: dJ3_by_dsig(6)
