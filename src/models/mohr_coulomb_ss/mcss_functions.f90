@@ -104,20 +104,25 @@ contains
 
    ! ---------------------------------------------------------------------------
    ! Hardening: accumulate plastic strain, then apply exponential softening
+   !
+   ! Softening is driven by the *accumulated* equivalent plastic strain
+   ! eps_p_eq = sum of eps_q(deps_p), not eps_q of the total eps_p. MCSS is a
+   ! damage-like model: plastic flow in any direction only ever weakens the
+   ! material, so eps_p_eq must be monotonic (see notes/mcss_derivatives.typ).
    ! ---------------------------------------------------------------------------
    pure subroutine mcss_update_hardening(params, state, deps_p)
       type(mcss_params_t), intent(in)    :: params
       type(mcss_state_t),  intent(inout) :: state
       real(wp),            intent(in)    :: deps_p(6)
 
-      real(wp) :: eps_p_eq
+      state%eps_p    = state%eps_p + deps_p
+      state%eps_p_eq = state%eps_p_eq + calc_eps_q_inv(calc_dev_strain(deps_p, calc_eps_vol_inv(deps_p)))
 
-      state%eps_p = state%eps_p + deps_p
-      eps_p_eq    = calc_eps_q_inv(calc_dev_strain(state%eps_p, calc_eps_vol_inv(state%eps_p)))
-
-      state%c   = params%c_res   + (params%c_peak   - params%c_res)   * exp(-params%factor * eps_p_eq)
-      state%phi = params%phi_res + (params%phi_peak  - params%phi_res) * exp(-params%factor * eps_p_eq)
-      state%psi = params%psi_res + (params%psi_peak  - params%psi_res) * exp(-params%factor * eps_p_eq)
+      associate(decay => exp(-params%factor * state%eps_p_eq))
+         state%c   = params%c_res   + (params%c_peak   - params%c_res)   * decay
+         state%phi = params%phi_res + (params%phi_peak - params%phi_res) * decay
+         state%psi = params%psi_res + (params%psi_peak - params%psi_res) * decay
+      end associate
    end subroutine mcss_update_hardening
 
    ! ---------------------------------------------------------------------------
@@ -131,9 +136,9 @@ contains
    !
    !   dc/deps_p_eq  = -factor·(c - c_res)        [exponential softening rate]
    !   dφ/deps_p_eq  = -factor·(φ - φ_res)
-   !   deps_p_eq/dλ  = calc_eps_q_inv(dev(dg/dσ)) [equivalent strain per unit λ]
+   !   deps_p_eq/dλ  = calc_eps_q_inv(dev(dg/dσ)) [exact: eps_p_eq accumulates eps_q(deps_p)]
    !
-   !   ∂F/∂c = -cos(φ) + a²·sin²(φ) / (c·H_kernel)
+   !   ∂F/∂c = -cos(φ) + smooth_coeff·a·sin(φ)·cos(φ) / H_kernel
    !   ∂F/∂φ = p·cos(φ) + c·sin(φ)
    !         + (J²·K·∂K/∂φ + a·sin²(φ)·∂a/∂φ + a²·sin(φ)·cos(φ)) / H_kernel
    ! ---------------------------------------------------------------------------
@@ -162,11 +167,13 @@ contains
          return
       end if
 
-      ! TODO: verify this hardening modulus implementation against a reference
-      !       solution before using in production runs.
+      ! Verified against finite differences: test_mcss_derivatives_suite,
+      ! derivation in notes/mcss_derivatives.typ, section "Hardening modulus".
 
-      ! ∂F/∂c = -cos(φ) + a²·sin²(φ) / (c·H_kernel)
-      dF_dc = -cos(state%phi) + a*a * sin(state%phi)**2 / (state%c * h_kernel)
+      ! ∂F/∂c = -cos(φ) + a·sin²(φ)·(∂a/∂c) / H_kernel, with ∂a/∂c = a/c = smooth_coeff·cot(φ).
+      ! Written without dividing by c so it stays finite for cohesionless material (c = 0).
+      dF_dc = -cos(state%phi) &
+            + params%as_params%smooth_coeff * a * sin(state%phi) * cos(state%phi) / h_kernel
 
       ! ∂K/∂φ through sin(φ) — inner vs outer Abbo-Sloan region
       if (abs(lode) < params%as_params%lode_t) then
@@ -194,7 +201,7 @@ contains
       dc_deps   = -params%factor * (state%c   - params%c_res)
       dphi_deps = -params%factor * (state%phi - params%phi_res)
 
-      ! deps_p_eq/dλ: equivalent plastic strain per unit plastic multiplier
+      ! deps_p_eq/dλ: eps_p_eq accumulates eps_q(dλ·m) = dλ·eps_q(dev m), so this is exact
       dev_dg       = calc_dev_strain(dg_by_dsig, calc_eps_vol_inv(dg_by_dsig))
       deps_eq_rate = calc_eps_q_inv(dev_dg)
 

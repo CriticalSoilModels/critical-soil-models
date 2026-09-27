@@ -28,11 +28,29 @@
 !   18:  B2           corner-rounding constant
 !   19:  smooth_coeff tip smoothing coefficient [-]
 !
-! STATEV layout (9 entries):
-!   1:   c      current cohesion [kPa]
-!   2:   phi    current friction angle [rad]
-!   3:   psi    current dilation angle [rad]
-!   4-9: eps_p  accumulated plastic strain (Voigt) [-]
+! ---------------------------------------------------------------------------
+! DEPARTURES FROM LEGACY MCSS (legacy/mohr_coulomb_ss/umat_mcss_legacy.f90)
+! Results will NOT match legacy except on monotonic, shear-free paths.
+! Details and derivations: notes/mcss_derivatives.typ, section "Departures from legacy".
+!
+!   1. Softening is driven by the ACCUMULATED equivalent plastic strain
+!      eps_p_eq += eps_q(deps_p) (STATEV(10)). Legacy uses eps_q of the TOTAL
+!      plastic strain, so its strength recovers when plastic flow reverses or
+!      turns. MCSS is damage-like: plastic flow must only ever weaken the soil.
+!   2. eps_q uses engineering-shear weighting (1/2*gamma^2). Legacy weights the
+!      shear slots as tensor shear (4/3*eps^2), over-counting shear by 4x.
+!   3. The hardening modulus H is the exact one-sided derivative at a virgin
+!      state. Legacy returns dEpsPEq/dEpsP = 0 when eps_q < 1e-11, so its first
+!      plastic step from a virgin state has no softening in the consistency condition.
+!   4. STATEV has 10 entries (legacy: 9). Input files must allocate the extra slot.
+! ---------------------------------------------------------------------------
+!
+! STATEV layout (10 entries):
+!   1:   c         current cohesion [kPa]
+!   2:   phi       current friction angle [rad]
+!   3:   psi       current dilation angle [rad]
+!   4-9: eps_p     accumulated plastic strain (Voigt) [-]
+!   10:  eps_p_eq  accumulated equivalent plastic strain (drives softening) [-]
 
 module mod_mcss_model
    use mod_csm_kinds,      only: wp
@@ -126,7 +144,8 @@ contains
       model%state%c     = statev(1)
       model%state%phi   = statev(2)
       model%state%psi   = statev(3)
-      model%state%eps_p = statev(4:9)
+      model%state%eps_p    = statev(4:9)
+      model%state%eps_p_eq = statev(10)
    end subroutine mcss_load_state
 
    subroutine mcss_save_state(model, statev)
@@ -137,6 +156,7 @@ contains
       statev(2)   = model%state%phi
       statev(3)   = model%state%psi
       statev(4:9) = model%state%eps_p
+      statev(10)  = model%state%eps_p_eq
    end subroutine mcss_save_state
 
    ! ---------------------------------------------------------------------------
@@ -191,11 +211,12 @@ contains
       class(mcss_model_t), intent(in)    :: self
       real(wp), allocatable, intent(out) :: saved(:)
 
-      allocate(saved(9))
+      allocate(saved(10))
       saved(1)   = self%state%c
       saved(2)   = self%state%phi
       saved(3)   = self%state%psi
       saved(4:9) = self%state%eps_p
+      saved(10)  = self%state%eps_p_eq
    end subroutine mcss_snapshot
 
    subroutine mcss_restore(self, saved)
@@ -205,7 +226,8 @@ contains
       self%state%c     = saved(1)
       self%state%phi   = saved(2)
       self%state%psi   = saved(3)
-      self%state%eps_p = saved(4:9)
+      self%state%eps_p    = saved(4:9)
+      self%state%eps_p_eq = saved(10)
    end subroutine mcss_restore
 
 end module mod_mcss_model

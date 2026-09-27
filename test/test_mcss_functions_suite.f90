@@ -34,6 +34,7 @@ contains
          new_unittest("yield_fn: plastic state",          test_yield_fn_plastic),      &
          new_unittest("hardening: zero plastic strain",   test_hardening_peak),        &
          new_unittest("hardening: exponential softening", test_hardening_softening),   &
+         new_unittest("hardening: reversal keeps softening", test_hardening_reversal), &
          new_unittest("flow_rule: no NaN",                test_flow_rule_no_nan),           &
          new_unittest("plastic_potential: no NaN",        test_plastic_potential_no_nan),  &
          new_unittest("hardening_modulus: H=0 at residual",  test_hmod_residual_zero),     &
@@ -66,7 +67,8 @@ contains
       s%c     = C_PEAK
       s%phi   = PHI_PEAK
       s%psi   = PSI_PEAK
-      s%eps_p = 0.0_wp
+      s%eps_p    = 0.0_wp
+      s%eps_p_eq = 0.0_wp
    end function make_peak_state
 
    ! ---------------------------------------------------------------------------
@@ -188,6 +190,38 @@ contains
       call check(error, abs(state%psi - psi_exp) < TOL, .true., more="softening: psi mismatch")
    end subroutine test_hardening_softening
 
+   subroutine test_hardening_reversal(error)
+      !! MCSS softening is damage-like: reversing the plastic flow must not recover
+      !! strength. deps_p = [a, -a, 0, 0,0,0] then its negative returns eps_p to zero,
+      !! but eps_p_eq accumulates both: eps_q([a,-a,0]) = a*sqrt(4/3), so
+      !! eps_p_eq = 2*a*sqrt(4/3) and c keeps decreasing.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_params_t) :: params
+      type(mcss_state_t)  :: state
+      real(wp) :: c_after_load, eps_eq_exp, c_exp
+      real(wp), parameter :: A_STRAIN = 1.0e-3_wp
+      real(wp), parameter :: TOL      = 1.0e-12_wp
+
+      params = make_params()
+      state  = make_peak_state()
+
+      call mcss_update_hardening(params, state, [ A_STRAIN, -A_STRAIN, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp])
+      c_after_load = state%c
+      call mcss_update_hardening(params, state, [-A_STRAIN,  A_STRAIN, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp])
+
+      eps_eq_exp = 2.0_wp * A_STRAIN * sqrt(4.0_wp / 3.0_wp)
+      c_exp      = C_RES + (C_PEAK - C_RES) * exp(-FACTOR * eps_eq_exp)
+
+      call check(error, all(abs(state%eps_p) < TOL), .true., more="reversal: eps_p should return to zero")
+      if (allocated(error)) return
+      call check(error, abs(state%eps_p_eq - eps_eq_exp) < TOL, .true., more="reversal: eps_p_eq mismatch")
+      if (allocated(error)) return
+      call check(error, state%c < c_after_load, .true., more="reversal: c recovered on reversal")
+      if (allocated(error)) return
+      call check(error, abs(state%c - c_exp) < TOL, .true., more="reversal: c mismatch")
+   end subroutine test_hardening_reversal
+
    ! ---------------------------------------------------------------------------
    ! Gradient smoke tests
    ! ---------------------------------------------------------------------------
@@ -249,7 +283,8 @@ contains
       s%c     = C_RES
       s%phi   = PHI_RES
       s%psi   = PSI_RES
-      s%eps_p = 0.0_wp
+      s%eps_p    = 0.0_wp
+      s%eps_p_eq = 0.0_wp
    end function make_residual_state
 
    subroutine test_hmod_residual_zero(error)

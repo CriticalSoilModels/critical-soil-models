@@ -56,7 +56,9 @@ module mod_mcss_types
       real(wp) :: c           !! Current cohesion [kPa]
       real(wp) :: phi         !! Current friction angle [rad]
       real(wp) :: psi         !! Current dilation angle [rad]
-      real(wp) :: eps_p(6)    !! Accumulated plastic strain (Voigt) [-]
+      real(wp) :: eps_p(6)    !! Accumulated plastic strain (Voigt, engineering shear) [-]
+      real(wp) :: eps_p_eq    !! Accumulated equivalent plastic strain, sum of eps_q(deps_p) [-]
+                              !! Monotonic: drives softening, so strength never recovers.
    end type mcss_state_t
 
 end module mod_mcss_types

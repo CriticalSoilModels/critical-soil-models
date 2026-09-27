@@ -2,6 +2,19 @@
 
 Review of `umat_mcss_legacy.f90` and `mcss_functions.f90` to inform the new architecture.
 
+> **The new-architecture MCSS (`src/models/mohr_coulomb_ss/`) deliberately departs from this
+> legacy implementation.** Results will not match legacy except on monotonic, shear-free paths.
+> Derivations and evidence: `notes/mcss_derivatives.typ` / `.pdf`, section "Departures from legacy".
+>
+> | # | Legacy | New | Why |
+> |---|--------|-----|-----|
+> | 1 | Softening from εq of the **total** plastic strain `EpsP` | Softening from **accumulated** εq^p = Σ εq(Δεᵖ), stored in `STATEV(10)` | MCSS is damage-like: strength must not recover when plastic flow reverses or turns |
+> | 2 | εq weights Voigt shear as tensor shear, `(4/3)·ε₁₂²` | Engineering shear, `(2/3)·½γ²` | Solvers pass engineering shear strains; legacy over-counts shear 4× |
+> | 3 | `dEpsPEq/dEpsP = 0` when εq < 1e-11 → no softening term on the first plastic step | Exact one-sided rate `εq(dev m)` | Correct consistency condition from a virgin state |
+> | 4 | 9 state variables | 10 state variables | Consequence of #1 |
+>
+> Decided 2026-09-27.
+
 ---
 
 ## Yield Function (Abbo & Sloan 1995)

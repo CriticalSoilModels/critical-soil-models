@@ -61,14 +61,13 @@ Once the scaffold is proven with linear elastic:
 
 ---
 
-## Hardening modulus — needs verification
+## Hardening modulus — verified ✓
 
-`mcss_hardening_modulus` in `src/models/mohr_coulomb_ss/mcss_functions.f90` computes the
-analytical H from ∂F/∂c and ∂F/∂φ (see comment block above the function). The smoke tests
-(H=0 at residual, H>0 at peak, no NaN at J=0) all pass, but the derivatives of K and a
-w.r.t. φ have not been verified against a finite-difference reference. Before production
-use, add a finite-difference gradient check (similar to the existing `dF/dSigma` test) and
-confirm the sign convention matches physical softening behaviour in a single-element driver.
+`mcss_hardening_modulus` is checked against a second-order forward finite difference of F along
+the plastic multiplier (`test/fd_checks.f90`, `test/test_mcss_derivatives_suite.f90`): virgin,
+proportional, non-proportional and cohesionless (c = 0) states all pass. Derivation in
+`notes/mcss_derivatives.typ`. Still to add: an outer-region (|θ| ≥ θ_T) case for H, and the
+single-element driver check of softening behaviour.
 
 ---
 
@@ -78,6 +77,28 @@ confirm the sign convention matches physical softening behaviour in a single-ele
 in their arithmetic. Everything else (J2, p, q, elastic stiffness) is already agnostic.
 Review and find a better approach to make J3 and the lode angle independent of shear
 slot ordering.
+
+---
+
+## Abbo & Sloan transition angle θ_T — derive A/B constants from it
+
+`lode_t` (θ_T) can already be overridden via `PROPS(14)` (`mcss_as_params_from_props` in
+`src/models/mohr_coulomb_ss/mcss_model.f90`), but the corner-rounding constants A1, A2, B1, B2
+are read independently from `PROPS(15:18)` and default to the θ_T = 29.5° values in
+`mcss_types.f90`. Changing θ_T alone therefore gives a K(θ) that is no longer C¹-continuous at
+the transition (value and slope mismatch between inner and outer regions).
+
+Add a pure function that computes the constants from θ_T and use it whenever θ_T is supplied
+(drop the separate A/B props, or keep them only as an expert override):
+
+    A1 = cos θT (3 + tan θT tan 3θT) / 3
+    A2 = cos θT (tan 3θT − 3 tan θT) / (3√3)
+    B1 = sin θT / (3 cos 3θT)
+    B2 = cos θT / (3√3 cos 3θT)
+
+(Checked against the legacy θ_T = 25° constants, `legacy/mohr_coulomb_ss/mcss_functions.f90:489-492`.)
+Test: K and ∂K/∂θ continuous at |θ| = θ_T for several θ_T, and the defaults reproduce
+`DEFAULT_A1..B2`. Also note: θ_T → 30° is singular (cos 3θT → 0); guard or cap it.
 
 ---
 

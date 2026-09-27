@@ -13,6 +13,7 @@ program tester
     use mod_test_linear_elastic_suite, only: collect_linear_elastic_suite
     use mod_test_cmname_parser_suite,   only: collect_cmname_parser_suite
     use mod_test_mcss_functions_suite, only: collect_mcss_functions_suite
+    use mod_test_mcss_derivatives_suite, only: collect_mcss_derivatives_suite
     implicit none
     integer :: stat, is
     
@@ -34,7 +35,8 @@ program tester
       new_testsuite("test_plastic_potential", collect_plastic_potential_suite), &
       new_testsuite("test_linear_elastic",   collect_linear_elastic_suite), &
       new_testsuite("test_cmname_parser",    collect_cmname_parser_suite),  &
-      new_testsuite("test_mcss_functions",  collect_mcss_functions_suite)  &
+      new_testsuite("test_mcss_functions",  collect_mcss_functions_suite), &
+      new_testsuite("test_mcss_derivatives", collect_mcss_derivatives_suite) &
       ]
     ! Make the output colorful
     call init_color_output(.True.)
