@@ -1,4 +1,4 @@
-#import "../../notes/template.typ": *
+#import "template.typ": *
 #show: note.with(
   title: "Legacy MCSS implementation notes",
   subtitle: [Review of #code("umat_mcss_legacy.f90") and #code("mcss_functions.f90") to inform the new architecture],

@@ -21,7 +21,7 @@ The new-architecture MCSS deliberately differs from the legacy implementation
 (#code("legacy/mohr_coulomb_ss/")). *Results will not match legacy except on monotonic, shear-free
 paths* (e.g. axisymmetric triaxial compression with a fixed flow direction). Decided 2026-09-27.
 The same list appears in the header of #code("mcss_model.f90") and at the top of
-#code("legacy/mohr_coulomb_ss/MCSS_NOTES.typ").
+#code("notes/mcss_legacy.typ").
 
 #table(
   columns: (auto, 1fr, 1fr, 1.3fr),

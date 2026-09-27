@@ -73,13 +73,13 @@ See `ARCHITECTURE.md` for full design notes. Summary:
 
 ### Math and physics notes (typst)
 
-Derivations and model physics are written in typst, not Markdown, and compiled to a PDF next to
-each source after every edit. Shared styling lives in `notes/template.typ`; compile from the repo
-root so imports resolve:
+Derivations and model physics are written in typst, not Markdown. **All notes live in `notes/`**
+(no notes folders elsewhere), share `notes/template.typ`, and are compiled to a PDF next to each
+source after every edit (PDFs are gitignored):
 
 ```bash
-typst compile --root . notes/mcss_derivatives.typ                   # -> notes/mcss_derivatives.pdf
-typst compile --root . legacy/mohr_coulomb_ss/MCSS_NOTES.typ        # -> MCSS_NOTES.pdf
+typst compile notes/mcss_derivatives.typ   # -> notes/mcss_derivatives.pdf
+typst compile notes/mcss_legacy.typ        # -> notes/mcss_legacy.pdf
 ```
 
 Tie each equation to the `file:line` it verifies, and keep those references current.
