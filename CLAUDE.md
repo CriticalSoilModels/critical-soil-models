@@ -78,8 +78,7 @@ Derivations and model physics are written in typst, not Markdown. **All notes li
 source after every edit (PDFs are gitignored):
 
 ```bash
-typst compile notes/mcss_derivatives.typ   # -> notes/mcss_derivatives.pdf
-typst compile notes/mcss_legacy.typ        # -> notes/mcss_legacy.pdf
+typst compile notes/mcss.typ   # -> notes/mcss.pdf
 ```
 
 Tie each equation to the `file:line` it verifies, and keep those references current.
