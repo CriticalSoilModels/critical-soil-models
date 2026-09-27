@@ -17,6 +17,15 @@ stdlib = { git = "https://github.com/fortran-lang/stdlib", branch = "stdlib-fpm"
 # stdlib = {path = "../../stdlib"}
 # fortplot = { git = "https://github.com/krystophny/fortplot" }
 
+# LFortran does not reallocate allocatable arrays on assignment by default
+# (standard F2003 behaviour). gfortran does, and rejects this flag, so it is
+# applied to LFortran only. The `default` profile is added to debug and release.
+[features]
+lfortran_compat.lfortran.flags = "--realloc-lhs-arrays"
+
+[profiles]
+default = ["lfortran_compat"]
+
 [dev-dependencies]
 test-drive = { git = "https://github.com/fortran-lang/test-drive.git/" }
 

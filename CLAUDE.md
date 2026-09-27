@@ -39,7 +39,15 @@ fpm clean --all
 conda env create -f environment.yml
 conda activate fpm
 ```
-Requires: gfortran, fpm (Fortran Package Manager), fortls, ford. `stdlib` is fetched
+Requires: lfortran, gfortran, fpm (Fortran Package Manager), fortls, ford.
+
+The env sets `FPM_FC=lfortran` and `LFORTRAN_LINKER=gcc` (see `variables:` in
+`environment.yml`), so plain `fpm build` / `fpm test` use LFortran. LFortran's
+`--realloc-lhs-arrays` flag is applied through `[features]` in `fpm.toml` (LFortran only).
+Use `fpm test --compiler gfortran` to run under gfortran; keep both passing.
+Avoid stdlib modules that LFortran cannot link (e.g. `stdlib_linalg` submodules such as `det`).
+
+`stdlib` is fetched
 automatically as a git dependency on first build and cached in `build/dependencies/`.
 Use `fpm clean` (not `fpm clean --all`) to avoid re-downloading it.
 

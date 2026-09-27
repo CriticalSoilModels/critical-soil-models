@@ -4,7 +4,6 @@ module mod_test_stress_invariants_suite
    use mod_strain_invariants, only : calc_eps_inv
    use mod_stress_invariants, only : calc_sig_inv, calc_lode_inv, calc_J2_inv, &
                                      calc_J3_inv, calc_p_inv
-   use stdlib_linalg        , only : det
    use mod_voigt_utils  , only : calc_voigt_to_matrix, calc_dev_stress
 
    ! Testdrive imports
@@ -93,7 +92,7 @@ contains
       dev_matrix = calc_voigt_to_matrix(dev_stress)
 
       ! Calc the determinant of the matrix
-      exp_J3 = det(dev_matrix)
+      exp_J3 = det3(dev_matrix)
 
       J3 = calc_J3_inv(dev_stress)
 
@@ -181,5 +180,15 @@ contains
       if(allocated(error)) return
 
    end subroutine test_main_stress_invariant
+
+   pure function det3(a) result(d)
+      !! Determinant of a 3x3 matrix by cofactor expansion along the first row.
+      !! Written out (not stdlib det) so the suite links under LFortran.
+      real(wp), intent(in) :: a(3,3)
+      real(wp) :: d
+      d = a(1,1) * (a(2,2)*a(3,3) - a(2,3)*a(3,2)) &
+        - a(1,2) * (a(2,1)*a(3,3) - a(2,3)*a(3,1)) &
+        + a(1,3) * (a(2,1)*a(3,2) - a(2,2)*a(3,1))
+   end function det3
 
 end module mod_test_stress_invariants_suite
