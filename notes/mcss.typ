@@ -311,8 +311,27 @@ cap is about not wasting work and not over-trusting @err.
   convergence check; legacy's `EndOfStepCorrection` has both.
 - `find_yield_intersection` (line 177) is capped at 50 Pegasus iterations (legacy: 1000) and returns
   $alpha = 0$ whenever the start point is on the surface, without checking for elastic unloading.
+  *History:* never implemented and never decided. Legacy skips it explicitly
+  (#code("umat_mcss_legacy.f90:461-462"): "Calculate the direction of the stress path --> missing. It is
+  assumed that the direction is always outside the yield surface"), and the first architecture
+  prototype (`e28cdb8`, 2026-03-21) carried the assumption over without comment. *Effect:* a pure
+  elastic unload is still caught by the elastic check on $bold(sigma)_"tr"$; what is missed is an increment
+  that starts on the surface, unloads into the elastic region and re-crosses the surface within the
+  same increment. The whole increment is then integrated as plastic instead of only the part after
+  the re-crossing. It matters for cyclic loading with large increments. *Fix* (Sloan et al. 2001): when
+  $F_0 approx 0$ and $bold(n) dot Delta bold(sigma)^e < -"LTOL" norm(bold(n)) norm(Delta bold(sigma)^e)$, search for the second crossing in a
+  sub-interval instead of returning $alpha = 0$.
 - Failure is an `error stop`, which ends the analysis. Returning a status so the UMAT can set
   `PNEWDT < 1` (let the solver cut the step) is a possible later change.
+
+== Design note: shared return step (not adopted)
+
+Drift correction and the cutting-plane return perform the same core step,
+$ d lambda = F / (bold(n) dot bold(D)^e bold(m) - H), quad bold(sigma) arrow.l bold(sigma) - d lambda thin bold(D)^e bold(m), quad bold(kappa) arrow.l bold(kappa)(d lambda thin bold(m)): $
+drift correction applies it after an accepted substep, the cutting-plane integrator iterates it from
+the elastic predictor until $|F| < "ftol"$. They could share one implementation. *Decision
+(2026-09-28):* keep separate implementations in each routine for now; revisit once both are
+implemented and tested, so a shared kernel does not couple two routines still being validated.
 
 == Legacy schemes (for comparison)
 
