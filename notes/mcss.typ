@@ -403,14 +403,15 @@ total-strain softening law fails the cyclic test at the first reverse yielding (
 while the monotonic tests still pass, as expected, since the laws agree there; disabling drift
 correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first plastic increments.
 
-Not yet covered: plane stress (wrapper bug, see Open items), stress-controlled (drained triaxial)
-paths, and the `max_substeps` `error stop`, which cannot be exercised in-process.
+Not yet covered here: plane stress (wrapper bug, see Open items) and the `max_substeps` `error stop`,
+which cannot be exercised in-process. Stress-controlled (drained triaxial) paths are tested in a
+separate testing repo.
 
 = Open items
 
 + Add an outer-region ($|theta| >= theta_T$) case for $H$.
 + Fix plane stress in #code("umat_mcss.f90"): `enforce_plane_stress` returns an integrated stress that step 6 integrates again.
-+ Drained (stress-controlled lateral) triaxial single-element test.
++ Drained (stress-controlled) triaxial tests: done in a separate testing repo, not here.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
 + Port the Ortiz–Simo return mapping.
