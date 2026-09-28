@@ -4,7 +4,7 @@ module mod_mc_strain_rate
    ! Module: Contains all functions and subroutines required for the Non-Associative Mohr-Coulomb constitutive model
    !
    !   Info: Constitutive model was presented in Constitutive modelling of non-cohesive soils under high-strain rates DOI: 10.1680/jgeot.21.00192
-   !         Current implementation was modified to use Ortiz-Simo yield surface correction
+   !         Current implementation was modified to use cutting-plane (Ortiz & Simo 1986) yield surface correction
    !
    ! Note: Integer type and real type is not specified in this module. This was done because the ESMs are usually compiled into external .dlls
    !        and the type wouldn't be specfied there

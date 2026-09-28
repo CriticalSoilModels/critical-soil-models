@@ -57,7 +57,7 @@ See `ARCHITECTURE.md` for full design notes. Summary:
 
 - `src/core/csm_model.f90` — abstract base type `csm_model_t` with seven deferred procedures
 - `src/conventions/` — Voigt convention translation, inflate/deflate for 2D/3D
-- `src/integrators/` — generic stress integrators (Euler substepping, Ortiz-Simo)
+- `src/integrators/` — generic stress integrators (Euler substepping, cutting-plane return)
 - `src/invariants/` — stress/strain invariants; future separate library, kept here until stable
 - `src/models/` — one subdirectory per model, each with `*_model.f90`, `*_functions.f90`, `umat_*.f90`
 

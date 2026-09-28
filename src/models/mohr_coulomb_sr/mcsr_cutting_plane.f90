@@ -1,4 +1,4 @@
-module mod_SRMC_Ortiz_Simo
+module mod_mcsr_cutting_plane
    use mod_csm_kinds, only: wp
 
    use mod_SRMC_funcs        , only: MatVec, DotProduct_2 ! Subroutines that are required for calculations
@@ -12,12 +12,12 @@ module mod_SRMC_Ortiz_Simo
    implicit none
 
 contains
-   subroutine Ortiz_Simo_Integration(G_0, nu, M_tc, M, No, D_min, h, G, K, eta_y, dilation, &
+   subroutine cutting_plane_integration(G_0, nu, M_tc, M, No, D_min, h, G, K, eta_y, dilation, &
       I_0, I, dI, k_G, k_K, k_D, Sig, EpsP, dEps, &
       FTOL, NOEL, max_stress_iters)
 
       !------------------------Function Information------------------------
-      ! Ortiz and Simo (1986) integration scheme (Algorithm on pg. 6)
+      ! Cutting-plane return algorithm, Ortiz and Simo (1986) (Algorithm on pg. 6)
       ! Returns:
       ! Increment of plastic strain, plastic strain, and change of state parameters
       !----------------------End Function Information----------------------
@@ -183,7 +183,7 @@ contains
          !---------------------Begin Compute derivatives--------------------------!
          call calc_dF_by_dsig(Mu, eta_yu, Sigu, n_vec) !n=dF/dSig
          call calc_dg_plas_by_dsig(dil_u, Sigu, m_vec) !m=dP/dSig
-         L = -p * (1-No) !dF/Xs = dF/ddilation = Xi in Ortiz & Simo
+         L = -p * (1-No) !dF/Xs = dF/ddilation = Xi in Ortiz & Simo (1986)
 
          !-----------------------End Compute derivatives--------------------------!
 
@@ -256,6 +256,6 @@ contains
       dilation = dil_u
       M = Mu
 
-   end subroutine Ortiz_Simo_Integration
+   end subroutine cutting_plane_integration
 
-end module mod_SRMC_Ortiz_Simo
+end module mod_mcsr_cutting_plane

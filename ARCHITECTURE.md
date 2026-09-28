@@ -4,7 +4,7 @@
 
 - Decouple constitutive models from integration algorithms
 - Enable unit testing of yield functions, flow rules, and hardening laws independently
-- Share generic integrators (Euler substepping, Ortiz-Simo) across all models
+- Share generic integrators (Euler substepping, cutting-plane return) across all models
 - Set a single internal Voigt convention; translate at the solver boundary only
 
 ---
@@ -73,7 +73,7 @@ refactor to GPU-callable form (Steps 4–5) is mechanical, not a redesign.
 ├─────────────────────────────────────────────┤
 │  OOP integrators (CPU / research path)      │  ← src/integrators/
 │  - euler_substep (class(csm_model_t))       │
-│  - ortiz_simo                               │
+│  - cutting_plane                            │
 │  (know nothing about any specific model)    │
 ├─────────────────────────────────────────────┤
 │  Abstract model type  (csm_model_t)         │  ← src/core/
@@ -246,7 +246,7 @@ subroutine umat_mc_strain_softening(STRESS, STATEV, DDSDDE, ..., PROPS, ...)
 
   ! 3. Integrate (choice of integrator is a parameter)
   call euler_substep(model, sig, deps, ftol=PROPS(11), stol=1e-4_dp)
-  ! or: call ortiz_simo(model, sig, dstran, ...)
+  ! or: call cutting_plane(model, sig, dstran, ...)
 
   ! 4. Translate back
   STRESS = from_internal(sig, ANURA3D_ORDER)
@@ -340,7 +340,7 @@ src/
 │
 ├── integrators/                   ← generic integrators, no model-specific code
 │   ├── euler_substep.f90
-│   └── ortiz_simo.f90             ← future
+│   └── cutting_plane.f90          ← future
 │
 ├── invariants/                    ← future separate library; kept here until stable
 │   ├── stress_invariants.f90

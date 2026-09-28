@@ -8,7 +8,7 @@ module mod_SRMC
    use mod_voigt_utils, only: calc_two_norm_tensor, calc_two_norm_tensor_strain
    use mod_SRMC_Substepping, only: Euler_Algorithm, Newton_Raphson, Stress_Drift_Correction
 
-   use mod_SRMC_Ortiz_Simo, only: Ortiz_Simo_Integration
+   use mod_mcsr_cutting_plane, only: cutting_plane_integration
                              
    implicit none
 
@@ -63,7 +63,7 @@ contains
 
       !local variables
       integer:: counter, MAXITER, SubStepping_MaxIter
-      integer, parameter :: Substepping = 0, Ortiz_Simo = 1  
+      integer, parameter :: Substepping = 0, Cutting_Plane = 1  
       real(wp):: p, q, lode_angle, M, I_act, I_0, Gu, Ku, eta_yu, dil_u, dI, &
          G1, K1, eta_y1, dilation1, G2, K2, eta_y2, dilation2, &
          p_t, q_t, dI_t, dI_TT, I_TT, ddil1, ddil2
@@ -409,9 +409,9 @@ contains
             end do
             I_coeff=I_act
             
-       case(Ortiz_Simo) ! Switch is set to 1
-         ! Oritz Simo Integration here
-         call Ortiz_Simo_Integration(G_0, nu, M_tc, M, N, D_min, h, G, K, eta_y, dilation, &
+       case(Cutting_Plane) ! Switch is set to 1
+         ! Cutting-plane return (Ortiz & Simo 1986)
+         call cutting_plane_integration(G_0, nu, M_tc, M, N, D_min, h, G, K, eta_y, dilation, &
             I_0, I_coeff, dI, alpha_G, alpha_K, alpha_D, Sig_0, EpsP, dEps, &
             FTOL, NOEL, max_stress_iters)
 

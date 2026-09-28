@@ -7,7 +7,7 @@
 !
 ! Named constants (use these — do not write bare string literals):
 !   INTEGRATION_EULER       = "euler"
-!   INTEGRATION_ORTIZ_SIMO  = "ortiz_simo"
+!   INTEGRATION_CUTTING_PLANE = "cutting_plane"  (cutting-plane return, Ortiz & Simo 1986)
 
 module mod_integrate_stress
    use mod_csm_kinds,     only: wp
@@ -17,10 +17,10 @@ module mod_integrate_stress
    private
    public :: integrate_stress
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
-   public :: INTEGRATION_EULER, INTEGRATION_ORTIZ_SIMO
+   public :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
 
    character(len=*), parameter :: INTEGRATION_EULER      = "euler"
-   character(len=*), parameter :: INTEGRATION_ORTIZ_SIMO = "ortiz_simo"
+   character(len=*), parameter :: INTEGRATION_CUTTING_PLANE = "cutting_plane"
 
 contains
 
@@ -43,8 +43,8 @@ contains
       case(INTEGRATION_EULER)
          call euler_substep(model, sig, deps, iparams)
 
-      case(INTEGRATION_ORTIZ_SIMO)
-         error stop "integrate_stress: ortiz_simo not yet implemented"
+      case(INTEGRATION_CUTTING_PLANE)
+         error stop "integrate_stress: cutting_plane not yet implemented"
 
       case default
          error stop "integrate_stress: unknown integration method"

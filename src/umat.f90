@@ -9,7 +9,7 @@
 !   LINEAR_ELASTIC                → linear elastic (default integrator)
 !   LINEAR_ELASTIC_INTEG_EULER    → linear elastic, Euler substepping
 !   MCSS_INTEG_EULER              → Mohr-Coulomb SS, Euler substepping
-!   MCSS_INTEG_ORTIZ_SIMO         → Mohr-Coulomb SS, Ortiz-Simo
+!   MCSS_INTEG_CUTTING_PLANE      → Mohr-Coulomb SS, cutting-plane return
 !
 ! Abaqus uppercases CMNAME before passing it; model names are matched
 ! in uppercase.  The integrator suffix is lowercased inside each model UMAT.

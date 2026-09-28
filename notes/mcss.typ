@@ -323,11 +323,11 @@ Legacy offers two schemes, selected by `PROPS(10)`.
 correction, fallback to normal correction). Its step-size factor is limited to $[0.1, 1.1]$, and
 `PROPS(12)` caps the retries *within* a substep (departure 5).
 
-*Legacy 1: Ortiz–Simo (return mapping).* Gradient descent from the elastic predictor back to the yield surface:
+*Legacy 1: cutting-plane return* (Ortiz & Simo 1986; legacy `MCSS_Ortiz_Simo_Integration`). Iterates from the elastic predictor back to the yield surface:
 $ d lambda = F / (bold(n) dot bold(D)^e bold(m) - H), quad
   bold(sigma) <- bold(sigma) - d lambda thin bold(D)^e bold(m) $
 with $H$ as in @H-def, iterating until $|F| < "FTOL"$ or the iteration limit. Not yet ported
-(`integrate_stress` stops with "ortiz_simo not yet implemented").
+(`integrate_stress` stops with "cutting_plane not yet implemented"; CMNAME tag `_INTEG_CUTTING_PLANE`).
 
 = FD checks
 
@@ -414,5 +414,5 @@ separate testing repo.
 + Drained (stress-controlled) triaxial tests: done in a separate testing repo, not here.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
-+ Port the Ortiz–Simo return mapping.
++ Port the cutting-plane return (Ortiz & Simo 1986) as a generic integrator.
 + Drift correction with $H$ and a fallback; Pegasus unloading check (@sec-integration, Known gaps).
