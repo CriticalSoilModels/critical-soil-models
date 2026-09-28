@@ -4,7 +4,7 @@
 ! hardening_modulus is checked against ∂F/∂λ at fixed σ, obtained by driving
 ! update_hardening with ±h·m (see mod_fd_checks).
 !
-! Math and the expected outcome of each case: notes/mcss.typ.
+! Math and the expected outcome of each case: notes/theory_manual.typ, MCSS chapter.
 
 module mod_test_mcss_derivatives_suite
    use mod_csm_kinds,         only: wp

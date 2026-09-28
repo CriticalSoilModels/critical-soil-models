@@ -1,6 +1,6 @@
 ! NOTE: the new-architecture MCSS (src/models/mohr_coulomb_ss/) deliberately departs
 ! from this legacy implementation; results match only on monotonic, shear-free paths.
-! See notes/mcss.typ, section "Departures from legacy".
+! See notes/theory_manual.typ, MCSS chapter, "Departures from legacy".
 !*****************************************************************************
 !                                       ____  _____
 !           /\                         |___ \|  __ \

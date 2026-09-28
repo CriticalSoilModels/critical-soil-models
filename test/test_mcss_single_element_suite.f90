@@ -6,7 +6,7 @@
 !   - eps_p_eq never decreases, and c, phi, psi never increase (damage-like softening)
 !   - c, phi, psi stay within [residual, peak]
 !   - an elastic increment ends inside the surface; a plastic one ends on it (|F| small)
-! Algorithm and tolerances: notes/mcss.typ, section "Stress integration".
+! Algorithm and tolerances: notes/theory_manual.typ, chapter "Stress integration".
 
 module mod_test_mcss_single_element_suite
    use mod_csm_kinds,         only: wp

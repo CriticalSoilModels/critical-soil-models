@@ -108,7 +108,7 @@ contains
    ! Softening is driven by the *accumulated* equivalent plastic strain
    ! eps_p_eq = sum of eps_q(deps_p), not eps_q of the total eps_p. MCSS is a
    ! damage-like model: plastic flow in any direction only ever weakens the
-   ! material, so eps_p_eq must be monotonic (see notes/mcss.typ).
+   ! material, so eps_p_eq must be monotonic (see notes/theory_manual.typ, MCSS chapter).
    ! ---------------------------------------------------------------------------
    pure subroutine mcss_update_hardening(params, state, deps_p)
       type(mcss_params_t), intent(in)    :: params
@@ -168,7 +168,7 @@ contains
       end if
 
       ! Verified against finite differences: test_mcss_derivatives_suite,
-      ! derivation in notes/mcss.typ, section "Softening and the hardening modulus H".
+      ! derivation in notes/theory_manual.typ, MCSS chapter, "Softening and the hardening modulus H".
 
       ! ∂F/∂c = -cos(φ) + a·sin²(φ)·(∂a/∂c) / H_kernel, with ∂a/∂c = a/c = smooth_coeff·cot(φ).
       ! Written without dividing by c so it stays finite for cohesionless material (c = 0).

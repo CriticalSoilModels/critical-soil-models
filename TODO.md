@@ -66,7 +66,7 @@ Once the scaffold is proven with linear elastic:
 `mcss_hardening_modulus` is checked against a second-order forward finite difference of F along
 the plastic multiplier (`test/fd_checks.f90`, `test/test_mcss_derivatives_suite.f90`): virgin,
 proportional, non-proportional and cohesionless (c = 0) states all pass. Derivation in
-`notes/mcss.typ`. Still to add: an outer-region (|θ| ≥ θ_T) case for H, and the
+`notes/theory_manual.typ`. Still to add: an outer-region (|θ| ≥ θ_T) case for H, and the
 single-element driver check of softening behaviour.
 
 ---

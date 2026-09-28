@@ -2,7 +2,8 @@
 !
 ! Model-agnostic: everything goes through the deferred procedures, so any
 ! concrete model can be checked without model-specific code. Derivations and
-! step-size reasoning are in notes/mcss.typ (section "FD checks").
+! step-size reasoning are in notes/theory_manual.typ ("Consistency condition and the hardening modulus H";
+! MCSS worked example under "FD checks").
 !
 !   fd_flow_rule          ≈ flow_rule(sig)              = ∂F/∂σ
 !   fd_hardening_modulus  ≈ hardening_modulus(sig, m)   = ∂F/∂λ at fixed σ

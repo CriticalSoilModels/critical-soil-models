@@ -33,7 +33,7 @@
 ! ---------------------------------------------------------------------------
 ! DEPARTURES FROM LEGACY MCSS (legacy/mohr_coulomb_ss/umat_mcss_legacy.f90)
 ! Results will NOT match legacy except on monotonic, shear-free paths.
-! Details and derivations: notes/mcss.typ, section "Departures from legacy".
+! Details and derivations: notes/theory_manual.typ, MCSS chapter, "Departures from legacy".
 !
 !   1. Softening is driven by the ACCUMULATED equivalent plastic strain
 !      eps_p_eq += eps_q(deps_p) (STATEV(10)). Legacy uses eps_q of the TOTAL
