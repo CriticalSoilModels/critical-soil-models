@@ -410,7 +410,7 @@ separate testing repo.
 = Open items
 
 + Add an outer-region ($|theta| >= theta_T$) case for $H$.
-+ Fix plane stress in #code("umat_mcss.f90"): `enforce_plane_stress` returns an integrated stress that step 6 integrates again.
++ Plane stress (deferred 2026-09-27, rare in geotechnics): `enforce_plane_stress` in #code("umat_mcss.f90") returns an integrated stress that step 6 integrates again. Fix before relying on it.
 + Drained (stress-controlled) triaxial tests: done in a separate testing repo, not here.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
