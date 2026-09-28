@@ -13,8 +13,10 @@ module mod_euler_substep
    ! Every field has a default, so callers set only what they need, e.g.
    !    integrator_params_t(ftol=1.0e-6_wp, max_substeps=500)
    ! ---------------------------------------------------------------------------
-   integer,  parameter :: DEFAULT_MAX_SUBSTEPS = 1000
-   real(wp), parameter :: DEFAULT_MAX_GROWTH   = 2.0_wp   ! Sloan et al. (2001)
+   integer,  parameter :: DEFAULT_MAX_SUBSTEPS           = 1000
+   real(wp), parameter :: DEFAULT_MAX_GROWTH             = 2.0_wp   ! Sloan et al. (2001)
+   integer,  parameter :: DEFAULT_MAX_DRIFT_ITERS        = 100
+   integer,  parameter :: DEFAULT_MAX_INTERSECTION_ITERS = 1000     ! legacy MCSS value
 
    type :: integrator_params_t
       real(wp) :: ftol         = 1.0e-8_wp  !! Yield surface tolerance [stress units]
@@ -24,6 +26,10 @@ module mod_euler_substep
          !! Substep attempts (accepted + rejected) before the integration fails
       real(wp) :: max_growth   = DEFAULT_MAX_GROWTH
          !! Largest factor a substep may grow by after an accepted step [-]
+      integer  :: max_drift_iters = DEFAULT_MAX_DRIFT_ITERS
+         !! Drift-correction iterations before the integration fails
+      integer  :: max_intersection_iters = DEFAULT_MAX_INTERSECTION_ITERS
+         !! Pegasus iterations for the elastic-plastic split before the integration fails
    end type integrator_params_t
 
    type(integrator_params_t), parameter :: DEFAULT_INTEGRATOR_PARAMS = integrator_params_t()
@@ -33,9 +39,18 @@ module mod_euler_substep
    real(wp), parameter :: STEP_SAFETY = 0.9_wp
    real(wp), parameter :: ERR_FLOOR   = 1.0e-12_wp
 
+   ! Elastic unloading check (Sloan et al. 2001). A start point on the surface
+   ! whose elastic step makes cos(angle(n, dsig_e)) < -LOAD_TOL is unloading.
+   ! The re-crossing is bracketed by scanning N_SCAN points, refined up to
+   ! MAX_SCAN_REFINE times before the excursion is treated as negligible.
+   real(wp), parameter :: LOAD_TOL        = 1.0e-6_wp
+   integer,  parameter :: N_SCAN          = 10
+   integer,  parameter :: MAX_SCAN_REFINE = 3
+
    public :: euler_substep
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    public :: DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH
+   public :: DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS
 
 contains
 
@@ -80,7 +95,7 @@ contains
       ! -----------------------------------------------------------------------
       ! 3. Find elastic/plastic split alpha_ep in [0,1]
       ! -----------------------------------------------------------------------
-      call find_yield_intersection(model, sig, deps, stiff_e, p%ftol, alpha_ep)
+      call find_yield_intersection(model, sig, deps, stiff_e, p, alpha_ep)
 
       sig     = sig + alpha_ep * matmul(stiff_e, deps)
       deps_ep = (1.0_wp - alpha_ep) * deps
@@ -123,7 +138,7 @@ contains
             call model%update_hardening(0.5_wp * (deps_p1 + deps_p2))
 
             F = model%yield_fn(sig)
-            if (abs(F) > p%ftol) call correct_drift(model, sig, stiff_e, p%ftol)
+            if (abs(F) > p%ftol) call correct_drift(model, sig, stiff_e, p)
 
             t_sub = t_sub + dt_sub
 
@@ -172,63 +187,167 @@ contains
    end subroutine euler_step
 
    ! ---------------------------------------------------------------------------
-   ! Pegasus method: find alpha_ep such that yield_fn(sig + alpha_ep*dsig_e) = 0
+   ! Elastic-plastic split: alpha_ep in [0,1] such that the first alpha_ep of the
+   ! elastic step is elastic and the rest plastic. Caller guarantees the trial
+   ! stress sig + dsig_e is outside the surface.
    ! ---------------------------------------------------------------------------
-   subroutine find_yield_intersection(model, sig, deps, stiff_e, ftol, alpha_ep)
-      class(csm_model_t), intent(in)  :: model
-      real(wp),           intent(in)  :: sig(6), deps(6), stiff_e(6,6), ftol
-      real(wp),           intent(out) :: alpha_ep
+   subroutine find_yield_intersection(model, sig, deps, stiff_e, p, alpha_ep)
+      class(csm_model_t),        intent(in)  :: model
+      real(wp),                  intent(in)  :: sig(6), deps(6), stiff_e(6,6)
+      type(integrator_params_t), intent(in)  :: p
+      real(wp),                  intent(out) :: alpha_ep
 
-      real(wp) :: dsig_e(6)
-      real(wp) :: alpha0, alpha1, F0, F1, alpha_new, F_new
-      integer  :: iter
+      real(wp) :: dsig_e(6), n_vec(6)
+      real(wp) :: F0, F1, cos_angle
 
       dsig_e = matmul(stiff_e, deps)
-      alpha0 = 0.0_wp;  F0 = model%yield_fn(sig)
-      alpha1 = 1.0_wp;  F1 = model%yield_fn(sig + dsig_e)
+      F0     = model%yield_fn(sig)
+      F1     = model%yield_fn(sig + dsig_e)
 
-      if (F0 >= -ftol) then
+      ! Start inside the surface: the crossing is bracketed by [0, 1]
+      if (F0 < -p%ftol) then
+         alpha_ep = pegasus(model, sig, dsig_e, 0.0_wp, F0, 1.0_wp, F1, p)
+         return
+      end if
+
+      ! Start on the surface. Loading (step points outward or tangentially):
+      ! the whole step is plastic.
+      n_vec     = model%flow_rule(sig)
+      cos_angle = dot_product(n_vec, dsig_e) / max(norm2(n_vec) * norm2(dsig_e), ERR_FLOOR)
+      if (cos_angle >= -LOAD_TOL) then
          alpha_ep = 0.0_wp
          return
       end if
 
-      do iter = 1, 50
-         alpha_new = alpha1 - F1 * (alpha1 - alpha0) / (F1 - F0)
-         F_new     = model%yield_fn(sig + alpha_new * dsig_e)
-         if (abs(F_new) < ftol) exit
+      ! Elastic unloading followed by reloading within the same step: find the
+      ! point where the path re-crosses the surface.
+      alpha_ep = find_reentry(model, sig, dsig_e, p)
+   end subroutine find_yield_intersection
+
+   function find_reentry(model, sig, dsig_e, p) result(alpha_ep)
+      !! Path starts on the surface, dips inside, and ends outside. Scan for the
+      !! first outside point and the last inside point before it, then Pegasus on
+      !! that bracket. If no inside point is resolved after MAX_SCAN_REFINE
+      !! refinements the excursion is below resolution: treat the step as plastic.
+      class(csm_model_t),        intent(in) :: model
+      real(wp),                  intent(in) :: sig(6), dsig_e(6)
+      type(integrator_params_t), intent(in) :: p
+      real(wp) :: alpha_ep
+
+      real(wp) :: a_lo, a_hi, da, a, Fa, a_prev, F_prev
+      integer  :: refine, k
+
+      a_lo = 0.0_wp
+      a_hi = 1.0_wp
+
+      do refine = 1, MAX_SCAN_REFINE
+         da     = (a_hi - a_lo) / real(N_SCAN, wp)
+         a_prev = a_lo
+         F_prev = model%yield_fn(sig + a_lo * dsig_e)
+         do k = 1, N_SCAN
+            a  = a_lo + real(k, wp) * da
+            Fa = model%yield_fn(sig + a * dsig_e)
+            if (Fa > p%ftol) exit
+            a_prev = a
+            F_prev = Fa
+         end do
+
+         if (F_prev < -p%ftol) then
+            alpha_ep = pegasus(model, sig, dsig_e, a_prev, F_prev, a, Fa, p)
+            return
+         end if
+
+         ! First outside point follows a point still on the surface: refine there
+         a_lo = a_prev
+         a_hi = a
+      end do
+
+      alpha_ep = 0.0_wp
+   end function find_reentry
+
+   function pegasus(model, sig, dsig_e, a0_in, F0_in, a1_in, F1_in, p) result(alpha)
+      !! Pegasus root of F(sig + alpha*dsig_e) = 0 on a bracket with F0 < 0 < F1.
+      class(csm_model_t),        intent(in) :: model
+      real(wp),                  intent(in) :: sig(6), dsig_e(6)
+      real(wp),                  intent(in) :: a0_in, F0_in, a1_in, F1_in
+      type(integrator_params_t), intent(in) :: p
+      real(wp) :: alpha
+
+      real(wp) :: a0, a1, F0, F1, F_new
+      integer  :: iter
+
+      a0 = a0_in;  F0 = F0_in
+      a1 = a1_in;  F1 = F1_in
+
+      do iter = 1, p%max_intersection_iters
+         alpha = a1 - F1 * (a1 - a0) / (F1 - F0)
+         F_new = model%yield_fn(sig + alpha * dsig_e)
+         if (abs(F_new) < p%ftol) return
          if (F_new * F1 < 0.0_wp) then
-            alpha0 = alpha1;  F0 = F1
+            a0 = a1;  F0 = F1
          else
             F0 = F0 * F1 / (F1 + F_new)
          end if
-         alpha1 = alpha_new;  F1 = F_new
+         a1 = alpha;  F1 = F_new
       end do
 
-      alpha_ep = alpha_new
-   end subroutine find_yield_intersection
+      error stop "find_yield_intersection: Pegasus did not converge within max_intersection_iters"
+   end function pegasus
 
    ! ---------------------------------------------------------------------------
-   ! Drift correction: project stress back onto yield surface
+   ! Drift correction: return the stress to the yield surface after a substep
+   ! (Sloan et al. 2001). Consistent correction first, updating stress and state:
+   !    dlambda = F / (n·De·m - H),  sig -= dlambda De m,  state += dlambda m
+   ! accepted only if dlambda >= 0 (plastic flow never runs backwards, keeping
+   ! damage-like softening monotonic), the denominator is positive, and |F| does
+   ! not grow. Otherwise normal correction, stress only:
+   !    sig -= F n / (n·n)
    ! ---------------------------------------------------------------------------
-   subroutine correct_drift(model, sig, stiff_e, ftol)
-      class(csm_model_t), intent(inout) :: model
-      real(wp),           intent(inout) :: sig(6)
-      real(wp),           intent(in)    :: stiff_e(6,6), ftol
+   subroutine correct_drift(model, sig, stiff_e, p)
+      class(csm_model_t),        intent(inout) :: model
+      real(wp),                  intent(inout) :: sig(6)
+      real(wp),                  intent(in)    :: stiff_e(6,6)
+      type(integrator_params_t), intent(in)    :: p
 
-      real(wp) :: F, dF_by_dsig(6), dg_plas_by_dsig(6), dlambda
+      real(wp) :: F0, F_c, n_vec(6), m_vec(6), De_m(6), sig_c(6)
+      real(wp) :: H, denominator, dlambda
+      real(wp), allocatable :: saved(:)
+      logical  :: use_consistent
       integer  :: iter
 
-      do iter = 1, 100
-         F = model%yield_fn(sig)
-         if (abs(F) < ftol) return
+      do iter = 1, p%max_drift_iters
+         F0 = model%yield_fn(sig)
+         if (abs(F0) < p%ftol) return
 
-         dF_by_dsig      = model%flow_rule(sig)
-         dg_plas_by_dsig = model%plastic_potential(sig)
-         dlambda         = F / dot_product(dF_by_dsig, matmul(stiff_e, dg_plas_by_dsig))
-         sig             = sig - dlambda * matmul(stiff_e, dg_plas_by_dsig)
-         call model%update_hardening(dlambda * dg_plas_by_dsig)
+         n_vec       = model%flow_rule(sig)
+         m_vec       = model%plastic_potential(sig)
+         H           = model%hardening_modulus(sig, m_vec)
+         De_m        = matmul(stiff_e, m_vec)
+         denominator = dot_product(n_vec, De_m) - H
+
+         use_consistent = .false.
+         if (denominator > 0.0_wp) then
+            dlambda = F0 / denominator
+            if (dlambda >= 0.0_wp) then
+               call model%snapshot(saved)
+               sig_c = sig - dlambda * De_m
+               call model%update_hardening(dlambda * m_vec)
+               F_c = model%yield_fn(sig_c)
+               use_consistent = abs(F_c) <= abs(F0)
+               if (.not. use_consistent) call model%restore(saved)
+            end if
+         end if
+
+         if (use_consistent) then
+            sig = sig_c
+         else
+            sig = sig - F0 / dot_product(n_vec, n_vec) * n_vec
+         end if
       end do
 
+      if (abs(model%yield_fn(sig)) >= p%ftol) then
+         error stop "correct_drift: did not return to the yield surface within max_drift_iters"
+      end if
    end subroutine correct_drift
 
 end module mod_euler_substep

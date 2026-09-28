@@ -194,7 +194,7 @@ $ d F = (partial F)/(partial bold(sigma)) dot d bold(sigma) + (partial F)/(parti
 Solving for $d lambda$ with $bold(n) = partial F \/ partial bold(sigma)$:
 $ d lambda = (bold(n) dot bold(D)^e d bold(epsilon))/(bold(n) dot bold(D)^e bold(m) - H), quad
   H := (partial F)/(partial bold(kappa)) dot (d bold(kappa))/(d lambda) = lr((d F)/(d lambda)|)_(bold(sigma) "fixed") $ <H-def>
-This matches #code("euler_substep.f90:166"). $H > 0$ means $F$ grows with plastic flow at fixed stress,
+This matches #code("euler_substep.f90:181"). $H > 0$ means $F$ grows with plastic flow at fixed stress,
 i.e. the surface shrinks: *softening*. The last form of @H-def is what the FD check measures.
 For MCSS ($psi$ evolves but does not enter $F$):
 $ H = ( (partial F)/(partial c) (d c)/(d epsilon_q^p) + (partial F)/(partial phi) (d phi)/(d epsilon_q^p) ) (d epsilon_q^p)/(d lambda) quad arrow.l #code("line 208") $ <H-chain>
@@ -260,31 +260,34 @@ every field has a default:
   [`dt_min`], [$10^(-9)$], [smallest pseudo-time substep (MCSS: `PROPS(13)`)],
   [`max_substeps`], [1000], [substep *attempts*, accepted + rejected, before `error stop` (MCSS: `PROPS(12)`, 0 = default)],
   [`max_growth`], [2], [largest substep growth factor after an accepted step],
+  [`max_drift_iters`], [100], [drift-correction iterations before `error stop`],
+  [`max_intersection_iters`], [1000], [Pegasus iterations for the elastic–plastic split before `error stop` (legacy value)],
 )
 
 == Algorithm <sec-substep>
 
 + *Elastic predictor*: $bold(sigma)_"tr" = bold(sigma) + bold(D)^e Delta bold(epsilon)$. If $F(bold(sigma)_"tr") < "ftol"$ the step is elastic.
-+ *Elastic–plastic split* (line 83): find $alpha in [0, 1]$ with $F(bold(sigma) + alpha bold(D)^e Delta bold(epsilon)) = 0$ by the
-  Pegasus method. The plastic part is $Delta bold(epsilon)_"ep" = (1 - alpha) Delta bold(epsilon)$, integrated over pseudo-time $T in [0, 1]$.
-+ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 147) solves the consistency condition
++ *Elastic–plastic split* (line 98, @sec-split): find $alpha in [0, 1]$ where the elastic path
+  $bold(sigma) + alpha Delta bold(sigma)^e$, $Delta bold(sigma)^e = bold(D)^e Delta bold(epsilon)$, crosses the surface. The plastic part is
+  $Delta bold(epsilon)_"ep" = (1 - alpha) Delta bold(epsilon)$, integrated over pseudo-time $T in [0, 1]$.
++ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 162) solves the consistency condition
   @H-def for $d lambda >= 0$ and returns $Delta bold(sigma) = bold(D)^e (Delta bold(epsilon) - d lambda thin bold(m))$. Two estimates:
   $ Delta bold(sigma)_1 = Delta bold(sigma)(bold(sigma), bold(kappa)), quad
     Delta bold(sigma)_2 = Delta bold(sigma)(bold(sigma) + Delta bold(sigma)_1, bold(kappa) + Delta bold(kappa)_1), quad
     Delta bold(epsilon) = Delta T thin Delta bold(epsilon)_"ep" $
   The state is snapshotted before and restored after the second estimate, so a rejected substep
   leaves no trace.
-+ *Error estimate* (line 114):
++ *Error estimate* (line 129):
   $ R = (1/2 norm(Delta bold(sigma)_1 - Delta bold(sigma)_2)) / max(norm(bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)), 10^(-12)) $ <err>
-+ *Reject* if $R > "stol"$ (line 117): shrink toward the size the estimate predicts will pass,
++ *Reject* if $R > "stol"$ (line 132): shrink toward the size the estimate predicts will pass,
   $ Delta T arrow.l max(q Delta T, Delta T_min), quad q = 0.9 sqrt("stol" \/ R) $ <shrink>
 + *Accept* otherwise: $bold(sigma) arrow.l bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)$, advance the state by the average plastic
-  strain, drift-correct if $|F| > "ftol"$, $T arrow.l T + Delta T$, then (lines 133–137)
+  strain, drift-correct if $|F| > "ftol"$ (@sec-drift), $T arrow.l T + Delta T$, then (lines 148–152)
   $ Delta T arrow.l min(g Delta T, 1 - T), quad
     g = cases(min(q, 1) & "if the previous attempt was rejected",
               min(q, g_max) & "otherwise") $ <grow>
   with $q$ from @shrink evaluated with $max(R, 10^(-12))$ and $g_max$ = `max_growth`.
-+ *Attempt cap* (line 101): every attempt, accepted or rejected, counts toward `max_substeps`. When
++ *Attempt cap* (line 116): every attempt, accepted or rejected, counts toward `max_substeps`. When
   it is exceeded the integration stops with `error stop`. This is what catches a step that keeps
   failing at $Delta T_min$ (@shrink cannot shrink it further), which previously looped forever.
 
@@ -305,24 +308,60 @@ cap is about not wasting work and not over-trusting @err.
   guard, `dt_sub = min(dt_sub, 1 - t_sub)`, repeated the line before it and did nothing. Fixed
   2026-09-27.
 
-== Known gaps
+== Elastic–plastic split and the unloading check <sec-split>
 
-- `correct_drift` (line 213) omits $H$ from its denominator and has no normal-correction fallback or
-  convergence check; legacy's `EndOfStepCorrection` has both.
-- `find_yield_intersection` (line 177) is capped at 50 Pegasus iterations (legacy: 1000) and returns
-  $alpha = 0$ whenever the start point is on the surface, without checking for elastic unloading.
-  *History:* never implemented and never decided. Legacy skips it explicitly
-  (#code("umat_mcss_legacy.f90:461-462"): "Calculate the direction of the stress path --> missing. It is
-  assumed that the direction is always outside the yield surface"), and the first architecture
-  prototype (`e28cdb8`, 2026-03-21) carried the assumption over without comment. *Effect:* a pure
-  elastic unload is still caught by the elastic check on $bold(sigma)_"tr"$; what is missed is an increment
-  that starts on the surface, unloads into the elastic region and re-crosses the surface within the
-  same increment. The whole increment is then integrated as plastic instead of only the part after
-  the re-crossing. It matters for cyclic loading with large increments. *Fix* (Sloan et al. 2001): when
-  $F_0 approx 0$ and $bold(n) dot Delta bold(sigma)^e < -"LTOL" norm(bold(n)) norm(Delta bold(sigma)^e)$, search for the second crossing in a
-  sub-interval instead of returning $alpha = 0$.
+`find_yield_intersection` (line 194). Let $F_0 = F(bold(sigma))$; the caller guarantees $F(bold(sigma) + Delta bold(sigma)^e) > "ftol"$.
+- $F_0 < -"ftol"$ (start inside): Pegasus on $[0, 1]$.
+- $F_0 >= -"ftol"$ (start on the surface): check the loading direction (line 217),
+  $ cos theta_(n sigma) = (bold(n) dot Delta bold(sigma)^e) / (norm(bold(n)) norm(Delta bold(sigma)^e)) $
+  where $theta_(n sigma)$ is the angle between $bold(n)$ and $Delta bold(sigma)^e$. If $cos theta_(n sigma) >= -"LOAD_TOL"$ ($10^(-6)$) the step loads from the start: $alpha = 0$. Otherwise the path *unloads
+  into the elastic region and re-crosses the surface within the same increment*; `find_reentry`
+  (line 227) scans $N = 10$ points for the first outside point and the last inside point before it,
+  refining the bracket up to 3 times, then runs Pegasus on it. If no inside point is resolved the
+  excursion is below resolution and $alpha = 0$.
+- Pegasus (`pegasus`, line 268) stops with `error stop` after `max_intersection_iters`.
+
+*History.* The unloading check was never implemented and never decided. Legacy skips it explicitly
+(#code("umat_mcss_legacy.f90:461-462"): "Calculate the direction of the stress path --> missing. It is
+assumed that the direction is always outside the yield surface"), and the first architecture
+prototype (`e28cdb8`, 2026-03-21) carried the assumption over without comment, with a 50-iteration
+Pegasus cap. Added 2026-09-28 following Sloan et al. (2001). A pure elastic unload was always caught
+by the elastic check on $bold(sigma)_"tr"$; what was missed is the unload-then-reload increment, which was then
+integrated as plastic from the start point.
+
+*Evidence.* Single-element test `unload-reload in one increment matches fine path`: from a shear
+state on the surface, one reverse increment $Delta gamma_12 = -0.02$ (elastic range $approx 2 tau_y \/ G approx 0.012$) is
+compared with the same reversal in 200 increments. With the check: relative difference $4.9 times 10^(-6)$
+in stress and $2.8 times 10^(-6)$ in $epsilon_q^p$. With the old $alpha = 0$ behaviour (mutation): $58%$ and $66%$.
+
+== Drift correction <sec-drift>
+
+`correct_drift` (line 306), after Sloan et al. (2001) and legacy `EndOfStepCorrection`. Each iteration
+starts from $F_0 = F(bold(sigma), bold(kappa))$ and stops when $|F_0| < "ftol"$:
++ *Consistent correction* (stress and state):
+  $ d lambda = F_0 / (bold(n) dot bold(D)^e bold(m) - H), quad bold(sigma)_c = bold(sigma) - d lambda thin bold(D)^e bold(m), quad bold(kappa)_c = bold(kappa)(d lambda thin bold(m)) $
+  accepted only if the denominator is positive, $d lambda >= 0$ and $|F(bold(sigma)_c, bold(kappa)_c)| <= |F_0|$.
++ Otherwise restore the state and apply the *normal correction* (stress only):
+  $ bold(sigma) arrow.l bold(sigma) - F_0 / (bold(n) dot bold(n)) bold(n) $
+  The Voigt $bold(n)$ carries doubled shear entries, so to first order this changes $F$ by exactly $-F_0$.
++ After `max_drift_iters` without reaching the surface: `error stop`.
+
+*Departures from the previous code and from legacy.* The previous `correct_drift` left $H$ out of the
+denominator and had neither the fallback nor a convergence check. The $d lambda >= 0$ condition is new
+relative to Sloan and legacy: a consistent correction with $d lambda < 0$ would run plastic flow backwards,
+and with the accumulated $epsilon_q^p$ (@sec-accumulated) that would *add* damage rather than remove it. Legacy's
+normal correction also updates $bold(epsilon)^p$ without updating $c, phi, psi$; here the normal correction
+leaves the whole state unchanged.
+
+*Evidence.* The single-element tests exercise the consistent correction on every plastic substep. As
+a coverage check, forcing the normal correction on every iteration (mutation) still passes all four,
+so the fallback returns to the surface and keeps the damage invariants.
+
+== Remaining gaps
+
 - Failure is an `error stop`, which ends the analysis. Returning a status so the UMAT can set
   `PNEWDT < 1` (let the solver cut the step) is a possible later change.
+- No test triggers the normal-correction fallback naturally; it is covered only by the mutation check.
 
 == Design note: shared return step (not adopted)
 
@@ -415,9 +454,10 @@ an elastic increment ends with $F < "ftol"$, a plastic one with $|F| < 10^(-6)$ 
   [simple shear], [$gamma_12$ to 0.1, all other strains zero], [ends within 1% of residual $c$],
   [isochoric compression], [$Delta bold(epsilon) = [-1, 1/2, 1/2, 0, 0, 0] times 10^(-4)$, 1000 increments], [ends within 1% of residual $c$],
   [cyclic simple shear], [$gamma_12$: $0 -> 0.02 -> -0.02 -> 0.02$], [reverse yielding occurs; $epsilon_q^p > 1.5 thin epsilon_q (bold(epsilon)^p)$],
+  [unload–reload], [$gamma_12$ to 0.01, then $-0.02$ in *one* increment], [matches the same reversal in 200 increments to $10^(-3)$ (@sec-split)],
 )
 
-All pass under both compilers (46 tests in total). *Sensitivity* (mutation checks, 2026-09-27): restoring the
+All pass under both compilers (47 tests in total). *Sensitivity* (mutation checks, 2026-09-27): restoring the
 total-strain softening law fails the cyclic test at the first reverse yielding ("eps_p_eq decreased"),
 while the monotonic tests still pass, as expected, since the laws agree there; disabling drift
 correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first plastic increments.
@@ -434,4 +474,3 @@ separate testing repo.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
 + Port the cutting-plane return (Ortiz & Simo 1986) as a generic integrator.
-+ Drift correction with $H$ and a fallback; Pegasus unloading check (@sec-integration, Known gaps).

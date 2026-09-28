@@ -47,7 +47,8 @@ contains
       testsuite = [ &
          new_unittest("simple shear: monotonic to residual",       test_simple_shear),     &
          new_unittest("isochoric compression: monotonic to residual", test_isochoric_comp), &
-         new_unittest("cyclic simple shear: no strength recovery",  test_cyclic_shear)      &
+         new_unittest("cyclic simple shear: no strength recovery",  test_cyclic_shear),     &
+         new_unittest("unload-reload in one increment matches fine path", test_unload_reload) &
       ]
    end subroutine collect_mcss_single_element_suite
 
@@ -245,5 +246,51 @@ contains
          model%state%eps_p_eq, eps_q_of(model%state%eps_p)
       call check(error, model%state%eps_p_eq > 1.5_wp * eps_q_of(model%state%eps_p), .true., more=trim(msg))
    end subroutine test_cyclic_shear
+
+   subroutine test_unload_reload(error)
+      !! From a shear state on the yield surface, reverse gamma_12 by 0.02 in ONE
+      !! increment. The path unloads elastically through the interior and yields
+      !! on the opposite side (elastic range ~2*tau_y/G ~ 0.012 < 0.02). The result
+      !! must match the same reversal in 200 small increments. Without the
+      !! unloading check the split returns alpha = 0 and the whole step is
+      !! integrated as plastic from the start point.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t) :: model, model_big, model_fine
+      real(wp) :: sig(6), sig_big(6), sig_fine(6), dgam(6), F_start, rel_sig, rel_eq
+      integer  :: n_plastic
+      character(len=200) :: msg
+      real(wp), parameter :: TOL_MATCH = 1.0e-3_wp
+
+      model     = make_model()
+      sig       = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
+      n_plastic = 0
+      dgam      = [0.0_wp, 0.0_wp, 0.0_wp, STRAIN_INC, 0.0_wp, 0.0_wp]
+
+      call drive(error, model, sig, dgam, 100, "unload-reload, load", n_plastic)
+      if (allocated(error)) return
+      F_start = model%yield_fn(sig)
+      call check(error, n_plastic > 0 .and. abs(F_start) < F_ON_SURF, .true., &
+                 more="unload-reload: load path did not end on the yield surface")
+      if (allocated(error)) return
+
+      model_big  = model;  sig_big  = sig
+      model_fine = model;  sig_fine = sig
+
+      call drive(error, model_big,  sig_big,  -200.0_wp * dgam,   1, "unload-reload, one increment", n_plastic)
+      if (allocated(error)) return
+      call drive(error, model_fine, sig_fine, -dgam,            200, "unload-reload, fine path",     n_plastic)
+      if (allocated(error)) return
+
+      call check(error, model_big%state%eps_p_eq > model%state%eps_p_eq, .true., &
+                 more="unload-reload: one-increment path never yielded on the opposite side")
+      if (allocated(error)) return
+
+      rel_sig = norm2(sig_big - sig_fine) / norm2(sig_fine)
+      rel_eq  = abs(model_big%state%eps_p_eq - model_fine%state%eps_p_eq) / model_fine%state%eps_p_eq
+      write(msg, '("unload-reload: one increment vs fine path, rel. stress diff = ", es10.3, &
+                 &", rel. eps_p_eq diff = ", es10.3)') rel_sig, rel_eq
+      call check(error, rel_sig < TOL_MATCH .and. rel_eq < TOL_MATCH, .true., more=trim(msg))
+   end subroutine test_unload_reload
 
 end module mod_test_mcss_single_element_suite
