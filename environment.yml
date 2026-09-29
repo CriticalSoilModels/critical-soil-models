@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - defaults
 dependencies:
-  # Fortran compilers (LFortran is the default via `variables` below; gcc is its linker)
+  # Fortran compilers (gfortran is the default via `variables` below; LFortran is optional)
   - gfortran
   - gcc
   # - ifx_linux-64
@@ -39,10 +39,11 @@ dependencies:
   - pip:
     - git+https://github.com/Fortran-FOSS-Programmers/ford.git
 
-# Default fpm to LFortran. Override per call with `fpm test --compiler gfortran`.
+# Default fpm to gfortran. LFortran is still installed for occasional checks
+# (`fpm test --compiler lfortran`); it is under active development and not required.
 # LFortran's --realloc-lhs-arrays flag lives in fpm.toml ([features]) so it is
 # not passed to gfortran. LFortran links with clang by default, which is not
 # installed, hence LFORTRAN_LINKER=gcc.
 variables:
-  FPM_FC: lfortran
+  FPM_FC: gfortran
   LFORTRAN_LINKER: gcc
