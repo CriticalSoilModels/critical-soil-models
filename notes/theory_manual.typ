@@ -617,11 +617,11 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-28], [`max_drift_iters` (100) and `max_intersection_iters` (1000) user-settable; failure is `error stop`], [No silent non-convergence], [@sec-drift, @sec-split], [`3efcf44`],
   [09-29], [gfortran is the base compiler; LFortran optional (was the default from 09-27, `24c253f`)], [LFortran still alpha; allows `stdlib_linalg` `det`/`solve`], [—], [`09420eb`],
   [09-30], [Invariants, Voigt helpers and conventions, elastic conversions moved to `csm-tensors`], [Shared with `element-driver` and `fumat`], [—], [`d06c357`],
-  [09-30], [Cutting-plane return implemented as a generic integrator (Ortiz & Simo 1986, Table I)], [Second integrator; cross-checks Euler], [@sec-cutting-plane], [this commit],
-  [09-30], [`integrator_params_t` moved to its own module; `max_return_iters` = 1000], [Shared by both integrators; user-settable cap], [@sec-cutting-plane], [this commit],
-  [09-30], [Cutting plane: negative $Delta lambda$ continues, accumulates damage, and is logged (stdlib logger); not `error stop`], [Later iterations may reverse the overshoot; study before deciding. Signed-increment alternative open], [@sec-cp-negative], [this commit],
-  [09-30], [Cutting plane converges on absolute `ftol` (departs paper's relative $"TOL" |phi^((0))|$)], [Same meaning as the Euler integrator and `PROPS(11)`], [@sec-cutting-plane], [this commit],
-  [09-30], [Cutting plane: denominator $<= 0$ and `max_return_iters` exceeded end with `error stop`], [Consistent with the Euler integrator's failure handling], [@sec-cutting-plane], [this commit],
+  [09-30], [Cutting-plane return implemented as a generic integrator (Ortiz & Simo 1986, Table I)], [Second integrator; cross-checks Euler], [@sec-cutting-plane], [`6166137`],
+  [09-30], [`integrator_params_t` moved to its own module; `max_return_iters` = 1000], [Shared by both integrators; user-settable cap], [@sec-cutting-plane], [`6166137`],
+  [09-30], [Cutting plane: negative $Delta lambda$ continues, accumulates damage, and is logged (stdlib logger); not `error stop`], [Later iterations may reverse the overshoot; study before deciding. Signed-increment alternative open], [@sec-cp-negative], [`6166137`],
+  [09-30], [Cutting plane converges on absolute `ftol` (departs paper's relative $"TOL" |phi^((0))|$)], [Same meaning as the Euler integrator and `PROPS(11)`], [@sec-cutting-plane], [`6166137`],
+  [09-30], [Cutting plane: denominator $<= 0$ and `max_return_iters` exceeded end with `error stop`], [Consistent with the Euler integrator's failure handling], [@sec-cutting-plane], [`6166137`],
 )
 
 == Bugs <sec-bug-log>
