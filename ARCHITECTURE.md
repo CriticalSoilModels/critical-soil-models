@@ -99,7 +99,7 @@ refactor to GPU-callable form (Steps 4–5) is mechanical, not a redesign.
 │  - shared by OOP and pure function layers   │
 │  - SoA building blocks for MPM consumers   │
 ├─────────────────────────────────────────────┤
-│  Shared infrastructure                      │  ← src/invariants/, src/conventions/
+│  Shared infrastructure                      │  ← csm-tensors (fpm dependency)
 │  - stress/strain invariants                 │
 │  - Voigt convention translation             │
 └─────────────────────────────────────────────┘
@@ -121,7 +121,7 @@ integrators use this convention internally. Translation to/from solver conventio
 only at the UMAT boundary.
 
 ```fortran
-! src/conventions/voigt_conventions.f90
+! csm-tensors: src/voigt/voigt_conventions.f90
 module mod_voigt_conventions
 
   integer, parameter :: ANURA3D_ORDER(6) = [1, 2, 3, 4, 6, 5]
@@ -332,21 +332,12 @@ fields.
 src/
 ├── critical-soil-models.f90       ← top-level re-export
 │
-├── conventions/                   ← Voigt ordering, inflate/deflate, problem types
-│   └── voigt_conventions.f90      ← kept at top level so finite strain wrappers
-│                                     can use it independently of core/
 ├── core/                          ← framework only: abstract base type
 │   └── csm_model.f90
 │
 ├── integrators/                   ← generic integrators, no model-specific code
 │   ├── euler_substep.f90
 │   └── cutting_plane.f90          ← future
-│
-├── invariants/                    ← future separate library; kept here until stable
-│   ├── stress_invariants.f90
-│   ├── stress_invariant_deriv.f90
-│   ├── strain_invariants.f90
-│   └── strain_invariant_deriv.f90
 │
 ├── models/                        ← all concrete model implementations
 │   ├── linear_elastic/
@@ -385,19 +376,14 @@ Each model directory contains exactly three files:
 
 ## Invariants library
 
-`src/invariants/` contains stress and strain invariant calculations (p, q, Lode angle,
-derivatives). These are general continuum mechanics utilities with no dependency on soil
-behaviour — long-term they belong in a separate library that this one references as an
-fpm dependency.
+Stress and strain invariants (p, q, Lode angle, their derivatives), the Voigt helpers and
+conventions, the elastic conversions, and the `wp` kind (`mod_csm_kinds`) live in the separate
+library `csm-tensors` (`../csm-tensors`), an fpm dependency. They moved there on 2026-09-30 with
+their tests and unchanged module names, so `use` statements here did not change.
+`element-driver` and `fumat` use the same library, so each quantity is defined once.
 
-They are kept here deliberately until:
-- All invariant functions have passing tests
-- Voigt convention is fully aligned with the internal `[11, 22, 33, 12, 13, 23]` standard
-- Function signatures are stable enough that extraction won't require chasing changes
-  across two repos
-
-Do not add soil-model-specific logic to `src/invariants/`. It should remain pure
-tensor/mechanics math so extraction is clean when the time comes.
+Do not add soil-model-specific logic to `csm-tensors`. It stays pure tensor/mechanics math;
+yield functions and anything model-specific stay here.
 
 ## Type hierarchy (small strain vs finite strain)
 
