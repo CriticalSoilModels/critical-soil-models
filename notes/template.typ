@@ -2,12 +2,12 @@
 //
 // Usage (path relative to the note):
 //   #import "template.typ": *
-//   #show: note.with(title: "...", subtitle: "...")
+//   #show: note.with(title: "...", subtitle: "...")   // toc: false to omit the contents
 //
 // Compile every note to a PDF next to its source:
-//   typst compile --root . notes/<name>.typ
+//   typst compile notes/<name>.typ
 
-#let note(title: none, subtitle: none, body) = {
+#let note(title: none, subtitle: none, toc: true, toc_depth: 3, body) = {
   set document(title: title)
   set page(margin: 2.2cm, numbering: "1")
   set text(size: 10.5pt)
@@ -20,6 +20,10 @@
     #text(size: 16pt, weight: "bold", title)
     #if subtitle != none [ #v(2pt) #subtitle ]
   ]
+  if toc {
+    outline(title: [Contents], depth: toc_depth, indent: auto)
+    pagebreak()
+  }
   body
 }
 
