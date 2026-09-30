@@ -5,34 +5,11 @@
 module mod_euler_substep
    use mod_csm_kinds, only: wp
    use mod_csm_model, only: csm_model_t
+   use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
+                                    DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH, &
+                                    DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS
    implicit none
    private
-
-   ! ---------------------------------------------------------------------------
-   ! Integration control parameters — tolerances and step-size limits.
-   ! Every field has a default, so callers set only what they need, e.g.
-   !    integrator_params_t(ftol=1.0e-6_wp, max_substeps=500)
-   ! ---------------------------------------------------------------------------
-   integer,  parameter :: DEFAULT_MAX_SUBSTEPS           = 1000
-   real(wp), parameter :: DEFAULT_MAX_GROWTH             = 2.0_wp   ! Sloan et al. (2001)
-   integer,  parameter :: DEFAULT_MAX_DRIFT_ITERS        = 100
-   integer,  parameter :: DEFAULT_MAX_INTERSECTION_ITERS = 1000     ! legacy MCSS value
-
-   type :: integrator_params_t
-      real(wp) :: ftol         = 1.0e-8_wp  !! Yield surface tolerance [stress units]
-      real(wp) :: stol         = 1.0e-4_wp  !! Relative stress error tolerance for substepping [-]
-      real(wp) :: dt_min       = 1.0e-9_wp  !! Minimum pseudo-time substep [-]
-      integer  :: max_substeps = DEFAULT_MAX_SUBSTEPS
-         !! Substep attempts (accepted + rejected) before the integration fails
-      real(wp) :: max_growth   = DEFAULT_MAX_GROWTH
-         !! Largest factor a substep may grow by after an accepted step [-]
-      integer  :: max_drift_iters = DEFAULT_MAX_DRIFT_ITERS
-         !! Drift-correction iterations before the integration fails
-      integer  :: max_intersection_iters = DEFAULT_MAX_INTERSECTION_ITERS
-         !! Pegasus iterations for the elastic-plastic split before the integration fails
-   end type integrator_params_t
-
-   type(integrator_params_t), parameter :: DEFAULT_INTEGRATOR_PARAMS = integrator_params_t()
 
    ! Safety factor on the optimal step-size estimate, and floor on the error
    ! estimate so a zero error does not divide by zero.

@@ -41,6 +41,7 @@
 #let departure = status("DEPARTS FROM LEGACY", purple)
 #let resolved  = status("RESOLVED", green)
 #let superseded = status("SUPERSEDED", luma(100))
+#let tested    = status("IMPLEMENTED & TESTED", teal)
 
 // Callout box for warnings / status updates
 #let callout(title, col, body) = block(

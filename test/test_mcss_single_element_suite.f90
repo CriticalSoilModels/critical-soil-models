@@ -12,7 +12,8 @@ module mod_test_mcss_single_element_suite
    use mod_csm_kinds,         only: wp
    use mod_mcss_types,        only: DEFAULT_AS_PARAMS
    use mod_mcss_model,        only: mcss_model_t
-   use mod_integrate_stress,  only: integrate_stress, integrator_params_t, INTEGRATION_EULER
+   use mod_integrate_stress,  only: integrate_stress, integrator_params_t, INTEGRATION_EULER, &
+                                    INTEGRATION_CUTTING_PLANE
    use mod_strain_invariants, only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
    use ieee_arithmetic,       only: ieee_is_finite
    use testdrive,             only: new_unittest, unittest_type, error_type, check
@@ -39,6 +40,7 @@ module mod_test_mcss_single_element_suite
    real(wp), parameter :: F_ON_SURF  = 1.0e-6_wp   !! |F| accepted as "on the surface" [kPa]
    real(wp), parameter :: MONO_TOL   = 1.0e-12_wp  !! Round-off allowance on monotonicity
    real(wp), parameter :: STRAIN_INC = 1.0e-4_wp   !! Strain per increment [-]
+   real(wp), parameter :: TOL_CP_FINE = 1.0e-3_wp  !! Cutting plane vs fine Euler, 3000 increments [-]
 
 contains
 
@@ -48,7 +50,11 @@ contains
          new_unittest("simple shear: monotonic to residual",       test_simple_shear),     &
          new_unittest("isochoric compression: monotonic to residual", test_isochoric_comp), &
          new_unittest("cyclic simple shear: no strength recovery",  test_cyclic_shear),     &
-         new_unittest("unload-reload in one increment matches fine path", test_unload_reload) &
+         new_unittest("unload-reload in one increment matches fine path", test_unload_reload), &
+         new_unittest("cutting plane: simple shear to residual",       test_cp_simple_shear), &
+         new_unittest("cutting plane: isochoric compression to residual", test_cp_isochoric),  &
+         new_unittest("cutting plane: cyclic shear, no strength recovery", test_cp_cyclic),    &
+         new_unittest("cutting plane: converges to Euler as increments shrink", test_cp_convergence) &
       ]
    end subroutine collect_mcss_single_element_suite
 
@@ -82,8 +88,9 @@ contains
       model%dt_min       = 1.0e-9_wp
    end function make_model
 
-   subroutine drive(error, model, sig, deps_inc, n_inc, label, n_plastic)
+   subroutine drive(error, model, sig, deps_inc, n_inc, label, n_plastic, method)
       !! Apply n_inc equal strain increments, checking the invariants after each.
+      !! method: integrator name (default INTEGRATION_EULER).
       type(error_type), allocatable, intent(out)   :: error
       type(mcss_model_t),            intent(inout) :: model
       real(wp),                      intent(inout) :: sig(6)
@@ -91,6 +98,7 @@ contains
       integer,                       intent(in)    :: n_inc
       character(len=*),              intent(in)    :: label
       integer,                       intent(inout) :: n_plastic  !! Count of plastic increments
+      character(len=*), optional,    intent(in)    :: method
 
       type(integrator_params_t) :: iparams
       real(wp) :: eq_old, c_old, phi_old, psi_old, F
@@ -98,7 +106,11 @@ contains
       integer :: k
       logical :: plastic
 
+      character(len=:), allocatable :: integ
+
       iparams = integrator_params_t(ftol=FTOL)
+      integ   = INTEGRATION_EULER
+      if (present(method)) integ = method
 
       do k = 1, n_inc
          eq_old  = model%state%eps_p_eq
@@ -106,7 +118,7 @@ contains
          phi_old = model%state%phi
          psi_old = model%state%psi
 
-         call integrate_stress(model, sig, deps_inc, INTEGRATION_EULER, iparams)
+         call integrate_stress(model, sig, deps_inc, integ, iparams)
 
          F       = model%yield_fn(sig)
          plastic = model%state%eps_p_eq > eq_old
@@ -292,5 +304,112 @@ contains
                  &", rel. eps_p_eq diff = ", es10.3)') rel_sig, rel_eq
       call check(error, rel_sig < TOL_MATCH .and. rel_eq < TOL_MATCH, .true., more=trim(msg))
    end subroutine test_unload_reload
+
+   ! ---------------------------------------------------------------------------
+   ! Cutting-plane return: same path invariants, plus convergence to Euler
+   ! ---------------------------------------------------------------------------
+
+   subroutine test_cp_simple_shear(error)
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t) :: model
+      real(wp) :: sig(6)
+      integer  :: n_plastic
+
+      model     = make_model()
+      sig       = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
+      n_plastic = 0
+
+      call drive(error, model, sig, [0.0_wp, 0.0_wp, 0.0_wp, STRAIN_INC, 0.0_wp, 0.0_wp], &
+                 1000, "cp simple shear", n_plastic, INTEGRATION_CUTTING_PLANE)
+      if (allocated(error)) return
+      call check(error, n_plastic > 0, .true., more="cp simple shear: never yielded")
+      if (allocated(error)) return
+      call check_near_residual(error, model, "cp simple shear")
+   end subroutine test_cp_simple_shear
+
+   subroutine test_cp_isochoric(error)
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t) :: model
+      real(wp) :: sig(6)
+      integer  :: n_plastic
+
+      model     = make_model()
+      sig       = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
+      n_plastic = 0
+
+      call drive(error, model, sig, &
+                 [-STRAIN_INC, 0.5_wp*STRAIN_INC, 0.5_wp*STRAIN_INC, 0.0_wp, 0.0_wp, 0.0_wp], &
+                 1000, "cp isochoric compression", n_plastic, INTEGRATION_CUTTING_PLANE)
+      if (allocated(error)) return
+      call check(error, n_plastic > 0, .true., more="cp isochoric compression: never yielded")
+      if (allocated(error)) return
+      call check_near_residual(error, model, "cp isochoric compression")
+   end subroutine test_cp_isochoric
+
+   subroutine test_cp_cyclic(error)
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t) :: model
+      real(wp) :: sig(6), dgam(6)
+      integer  :: n_plastic, n_forward
+
+      model     = make_model()
+      sig       = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
+      n_plastic = 0
+      dgam      = [0.0_wp, 0.0_wp, 0.0_wp, STRAIN_INC, 0.0_wp, 0.0_wp]
+
+      call drive(error, model, sig,  dgam, 200, "cp cyclic, load",    n_plastic, INTEGRATION_CUTTING_PLANE)
+      if (allocated(error)) return
+      n_forward = n_plastic
+      call drive(error, model, sig, -dgam, 400, "cp cyclic, reverse", n_plastic, INTEGRATION_CUTTING_PLANE)
+      if (allocated(error)) return
+      call check(error, n_plastic > n_forward, .true., more="cp cyclic: no reverse yielding")
+      if (allocated(error)) return
+      call drive(error, model, sig,  dgam, 400, "cp cyclic, reload",  n_plastic, INTEGRATION_CUTTING_PLANE)
+   end subroutine test_cp_cyclic
+
+   subroutine test_cp_convergence(error)
+      !! Simple shear to gamma_12 = 0.03. Reference: Euler with 3000 increments.
+      !! The cutting-plane error must shrink as the increment shrinks
+      !! (30 -> 300 -> 3000 increments) and be small at the finest.
+      type(error_type), allocatable, intent(out) :: error
+
+      real(wp), parameter :: GAMMA_END = 0.03_wp
+      integer,  parameter :: N_INC(3)  = [30, 300, 3000]
+      real(wp), parameter :: TOL_FINE  = TOL_CP_FINE
+
+      type(mcss_model_t) :: model
+      real(wp) :: sig(6), sig_ref(6), eq_ref, err_sig(3), err_eq(3)
+      integer  :: n_plastic, i
+      character(len=250) :: msg
+
+      ! Reference
+      model = make_model();  sig_ref = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp];  n_plastic = 0
+      call drive(error, model, sig_ref, &
+                 [0.0_wp, 0.0_wp, 0.0_wp, GAMMA_END / 3000.0_wp, 0.0_wp, 0.0_wp], &
+                 3000, "cp convergence, Euler reference", n_plastic)
+      if (allocated(error)) return
+      eq_ref = model%state%eps_p_eq
+
+      do i = 1, 3
+         model = make_model();  sig = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp];  n_plastic = 0
+         call drive(error, model, sig, &
+                    [0.0_wp, 0.0_wp, 0.0_wp, GAMMA_END / real(N_INC(i), wp), 0.0_wp, 0.0_wp], &
+                    N_INC(i), "cp convergence", n_plastic, INTEGRATION_CUTTING_PLANE)
+         if (allocated(error)) return
+         err_sig(i) = norm2(sig - sig_ref) / norm2(sig_ref)
+         err_eq(i)  = abs(model%state%eps_p_eq - eq_ref) / eq_ref
+      end do
+
+      write(msg, '("cp convergence: rel. stress error ", 3es10.2, "; rel. eps_p_eq error ", 3es10.2)') &
+         err_sig, err_eq
+      call check(error, err_sig(2) < err_sig(1) .and. err_sig(3) < err_sig(2) .and. &
+                        err_eq(2)  < err_eq(1)  .and. err_eq(3)  < err_eq(2), .true., &
+                 more=trim(msg)//" (not decreasing)")
+      if (allocated(error)) return
+      call check(error, err_sig(3) < TOL_FINE .and. err_eq(3) < TOL_FINE, .true., more=trim(msg))
+   end subroutine test_cp_convergence
 
 end module mod_test_mcss_single_element_suite

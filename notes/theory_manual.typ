@@ -11,7 +11,8 @@ the generic stress integrator; one chapter per constitutive model (currently MCS
 #verified the FD suite agrees with the code;
 #failing the FD suite shows the code is wrong;
 #proposed a correction not yet implemented;
-#departure the new model deliberately differs from legacy.
+#departure the new model deliberately differs from legacy;
+#tested implemented and covered by tests (not an FD derivative check).
 
 Code references are `file:line` in the working tree. Paths starting `csm-tensors/` are in the shared
 library `../csm-tensors` (invariants, Voigt helpers and elastic conversions moved there on 2026-09-30).
@@ -41,7 +42,7 @@ legacy code is in #code("legacy/mohr_coulomb_ss/") (#code("umat_mcss_legacy.f90"
 Every model uses the generic modified-Euler integrator with automatic substepping
 (#code("src/integrators/euler_substep.f90"), after Sloan et al. 2001). It calls only the deferred procedures
 of `csm_model_t` (yield function, gradients, $H$, state update, snapshot/restore), so nothing in this chapter
-is model-specific; the MCSS values quoted come from the MCSS tests. Control parameters live in `integrator_params_t`;
+is model-specific; the MCSS values quoted come from the MCSS tests. Control parameters live in `integrator_params_t` (#code("src/integrators/integrator_params.f90"), shared by both integrators);
 every field has a default:
 
 #table(
@@ -54,6 +55,7 @@ every field has a default:
   [`max_growth`], [2], [largest substep growth factor after an accepted step],
   [`max_drift_iters`], [100], [drift-correction iterations before `error stop`],
   [`max_intersection_iters`], [1000], [Pegasus iterations for the elastic–plastic split before `error stop` (legacy value)],
+  [`max_return_iters`], [1000], [cutting plane: return iterations before `error stop` (@sec-cutting-plane)],
 )
 
 == Consistency condition and the hardening modulus $H$ <sec-consistency>
@@ -64,34 +66,34 @@ $ d F = (partial F)/(partial bold(sigma)) dot d bold(sigma) + (partial F)/(parti
 Solving for $d lambda$ with $bold(n) = partial F \/ partial bold(sigma)$:
 $ d lambda = (bold(n) dot bold(D)^e d bold(epsilon))/(bold(n) dot bold(D)^e bold(m) - H), quad
   H := (partial F)/(partial bold(kappa)) dot (d bold(kappa))/(d lambda) = lr((d F)/(d lambda)|)_(bold(sigma) "fixed") $ <H-def>
-This is the denominator in `euler_step` (#code("euler_substep.f90:181")) and in the drift correction (@sec-drift). $H > 0$ means $F$ grows with plastic flow at fixed stress,
+This is the denominator in `euler_step` (#code("euler_substep.f90:158")) and in the drift correction (@sec-drift). $H > 0$ means $F$ grows with plastic flow at fixed stress,
 i.e. the surface shrinks: *softening*. Each model supplies $H$ through `hardening_modulus`; the last form of @H-def is what the FD check
 (#code("test/fd_checks.f90")) measures, for any model.
 
 == Algorithm <sec-substep>
 
 + *Elastic predictor*: $bold(sigma)_"tr" = bold(sigma) + bold(D)^e Delta bold(epsilon)$. If $F(bold(sigma)_"tr") < "ftol"$ the step is elastic.
-+ *Elastic–plastic split* (line 98, @sec-split): find $alpha in [0, 1]$ where the elastic path
++ *Elastic–plastic split* (line 75, @sec-split): find $alpha in [0, 1]$ where the elastic path
   $bold(sigma) + alpha Delta bold(sigma)^e$, $Delta bold(sigma)^e = bold(D)^e Delta bold(epsilon)$, crosses the surface. The plastic part is
   $Delta bold(epsilon)_"ep" = (1 - alpha) Delta bold(epsilon)$, integrated over pseudo-time $T in [0, 1]$.
-+ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 162) solves the consistency condition
++ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 139) solves the consistency condition
   @H-def for $d lambda >= 0$ and returns $Delta bold(sigma) = bold(D)^e (Delta bold(epsilon) - d lambda thin bold(m))$. Two estimates:
   $ Delta bold(sigma)_1 = Delta bold(sigma)(bold(sigma), bold(kappa)), quad
     Delta bold(sigma)_2 = Delta bold(sigma)(bold(sigma) + Delta bold(sigma)_1, bold(kappa) + Delta bold(kappa)_1), quad
     Delta bold(epsilon) = Delta T thin Delta bold(epsilon)_"ep" $
   The state is snapshotted before and restored after the second estimate, so a rejected substep
   leaves no trace.
-+ *Error estimate* (line 129):
++ *Error estimate* (line 106):
   $ R = (1/2 norm(Delta bold(sigma)_1 - Delta bold(sigma)_2)) / max(norm(bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)), 10^(-12)) $ <err>
-+ *Reject* if $R > "stol"$ (line 132): shrink toward the size the estimate predicts will pass,
++ *Reject* if $R > "stol"$ (line 109): shrink toward the size the estimate predicts will pass,
   $ Delta T arrow.l max(q Delta T, Delta T_min), quad q = 0.9 sqrt("stol" \/ R) $ <shrink>
 + *Accept* otherwise: $bold(sigma) arrow.l bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)$, advance the state by the average plastic
-  strain, drift-correct if $|F| > "ftol"$ (@sec-drift), $T arrow.l T + Delta T$, then (lines 148–152)
+  strain, drift-correct if $|F| > "ftol"$ (@sec-drift), $T arrow.l T + Delta T$, then (lines 125–129)
   $ Delta T arrow.l min(g Delta T, 1 - T), quad
     g = cases(min(q, 1) & "if the previous attempt was rejected",
               min(q, g_max) & "otherwise") $ <grow>
   with $q$ from @shrink evaluated with $max(R, 10^(-12))$ and $g_max$ = `max_growth`.
-+ *Attempt cap* (line 116): every attempt, accepted or rejected, counts toward `max_substeps`. When
++ *Attempt cap* (line 93): every attempt, accepted or rejected, counts toward `max_substeps`. When
   it is exceeded the integration stops with `error stop`. This is what catches a step that keeps
   failing at $Delta T_min$ (@shrink cannot shrink it further), which previously looped forever.
 
@@ -114,16 +116,16 @@ cap is about not wasting work and not over-trusting @err.
 
 == Elastic–plastic split and the unloading check <sec-split>
 
-`find_yield_intersection` (line 194). Let $F_0 = F(bold(sigma))$; the caller guarantees $F(bold(sigma) + Delta bold(sigma)^e) > "ftol"$.
+`find_yield_intersection` (line 171). Let $F_0 = F(bold(sigma))$; the caller guarantees $F(bold(sigma) + Delta bold(sigma)^e) > "ftol"$.
 - $F_0 < -"ftol"$ (start inside): Pegasus on $[0, 1]$.
-- $F_0 >= -"ftol"$ (start on the surface): check the loading direction (line 217),
+- $F_0 >= -"ftol"$ (start on the surface): check the loading direction (line 194),
   $ cos theta_(n sigma) = (bold(n) dot Delta bold(sigma)^e) / (norm(bold(n)) norm(Delta bold(sigma)^e)) $
   where $theta_(n sigma)$ is the angle between $bold(n)$ and $Delta bold(sigma)^e$. If $cos theta_(n sigma) >= -"LOAD_TOL"$ ($10^(-6)$) the step loads from the start: $alpha = 0$. Otherwise the path *unloads
   into the elastic region and re-crosses the surface within the same increment*; `find_reentry`
-  (line 227) scans $N = 10$ points for the first outside point and the last inside point before it,
+  (line 204) scans $N = 10$ points for the first outside point and the last inside point before it,
   refining the bracket up to 3 times, then runs Pegasus on it. If no inside point is resolved the
   excursion is below resolution and $alpha = 0$.
-- Pegasus (`pegasus`, line 268) stops with `error stop` after `max_intersection_iters`.
+- Pegasus (`pegasus`, line 245) stops with `error stop` after `max_intersection_iters`.
 
 *Why the direction at the start is enough.* The routine only receives the total strain increment
 $Delta bold(epsilon)$; the strain history *within* the increment is unknown. Like every UMAT, the integrator therefore
@@ -162,7 +164,7 @@ in stress and $2.8 times 10^(-6)$ in $epsilon_q^p$. With the old $alpha = 0$ beh
 
 == Drift correction <sec-drift>
 
-`correct_drift` (line 306), after Sloan et al. (2001) and legacy `EndOfStepCorrection`. Each iteration
+`correct_drift` (line 283), after Sloan et al. (2001) and legacy `EndOfStepCorrection`. Each iteration
 starts from $F_0 = F(bold(sigma), bold(kappa))$ and stops when $|F_0| < "ftol"$:
 + *Consistent correction* (stress and state):
   $ d lambda = F_0 / (bold(n) dot bold(D)^e bold(m) - H), quad bold(sigma)_c = bold(sigma) - d lambda thin bold(D)^e bold(m), quad bold(kappa)_c = bold(kappa)(d lambda thin bold(m)) $
@@ -189,25 +191,77 @@ so the fallback returns to the surface and keeps the damage invariants.
   `PNEWDT < 1` (let the solver cut the step) is a possible later change.
 - No test triggers the normal-correction fallback naturally; it is covered only by the mutation check.
 
-== Cutting-plane return #proposed <sec-cutting-plane>
+== Cutting-plane return #tested <sec-cutting-plane>
 
-Not yet implemented: `integrate_stress` stops with "cutting_plane not yet implemented" when CMNAME
-selects `_INTEG_CUTTING_PLANE`. This section records the proposed design (2026-09-30) and the decisions
-still open. *The algorithm below is written from the description of Ortiz & Simo (1986); it has not yet
-been checked against the paper, which is not in the repository.*
+#code("src/integrators/cutting_plane.f90") (implemented 2026-09-30), selected by `_INTEG_CUTTING_PLANE` in CMNAME.
+Reference: M. Ortiz and J. C. Simo, "An analysis of a new class of integration algorithms for
+elastoplastic constitutive relations", _Int. J. Numer. Meth. Eng._ 23, 353–366 (1986): Table I (p. 358),
+Eqs. (9)–(11), Fig. 2.
 
-=== Algorithm (Ortiz & Simo 1986)
+=== Algorithm
 
-Given $(bold(sigma)_n, bold(kappa)_n)$ and the total increment $Delta bold(epsilon)$, start from the elastic trial state (no substepping, no
-elastic–plastic split) and iterate:
-$ bold(sigma)^((0)) = bold(sigma)_n + bold(D)^e Delta bold(epsilon), quad bold(kappa)^((0)) = bold(kappa)_n $
-$ Delta lambda^((k)) &= F^((k)) / (bold(n)^((k)) dot bold(D)^e bold(m)^((k)) - H^((k))) \
-  bold(sigma)^((k+1)) &= bold(sigma)^((k)) - Delta lambda^((k)) bold(D)^e bold(m)^((k)) \
-  bold(kappa)^((k+1)) &= bold(kappa)^((k)) "advanced by" Delta bold(epsilon)^p = Delta lambda^((k)) bold(m)^((k)) $ <cp-iter>
-until $|F^((k))| < "ftol"$, with $bold(n), bold(m), H$ evaluated at the current iterate. Each iteration replaces the
-yield surface by its tangent plane at the current iterate and returns onto it, hence the name. Only
-first derivatives are needed (closest-point projection also needs the Hessian of $G$); every quantity
-is already provided by `csm_model_t`. The denominator is the same as in @H-def.
+The paper splits the rate equations into an elastic predictor and a plastic relaxation (its Eqs. 5–8),
+then relaxes iteratively. At iterate $i$ it linearises the yield function about $(bold(sigma)^((i)), bold(q)^((i)))$ (Eq. 9), discretises
+the relaxation (Eq. 10) and sets the linearised $phi$ to zero, giving (Eq. 11)
+$ Delta gamma = phi^((i)) / (bold(nu)^((i)) : bold(D)^((i)) : bold(r)^((i)) - bold(nu)^((i)) : bold(B)^((i)) dot bold(h)^((i)) - bold(xi)^((i)) dot bold(h)^((i))) . $
+With the paper's symbols mapped to ours, $phi -> F$, $bold(nu) -> bold(n)$, $bold(r) -> bold(m)$, $bold(xi) dot bold(h) -> H$, $Delta gamma -> Delta lambda$, and $bold(B) = bold(0)$
+(no elastic–plastic coupling in our models), the implementation (line 28) is:
+$ bold(sigma)^((0)) = bold(sigma)_n + bold(D)^e Delta bold(epsilon), quad bold(kappa)^((0)) = bold(kappa)_n; quad "stop if" F^((0)) < "ftol" $
+$ Delta lambda^((k)) &= F^((k)) / (bold(n)^((k)) dot bold(D)^(e,(k)) bold(m)^((k)) - H^((k))) quad arrow.l #code("line 66") \
+  bold(sigma)^((k+1)) &= bold(sigma)^((k)) - Delta lambda^((k)) bold(D)^(e,(k)) bold(m)^((k)) \
+  bold(kappa)^((k+1)) &= bold(kappa)^((k)) "advanced by" Delta bold(epsilon)^p = Delta lambda^((k)) bold(m)^((k)) quad arrow.l #code("line 86") $ <cp-iter>
+until $|F^((k+1))| < "ftol"$ (line 89). Each linearisation defines a straight "cut" $phi = 0$; the iterate is projected
+onto it with $bold(D)^e$ as the metric. The cuts become tangent to the yield surface in the limit, where the
+paper states consistency is restored at a quadratic rate (Fig. 2). Only first derivatives are used.
+
+=== Departures from the paper
+
+- *Absolute tolerance.* The paper stops at $|phi^((i+1))| <= "TOL" |phi^((0))|$ (Table I, step v). Here $|F| < "ftol"$,
+  the same absolute yield tolerance as the Euler integrator (`PROPS(11)` for MCSS).
+- *Linear stress update.* The paper evaluates $bold(sigma) = bold(sigma)(bold(epsilon)^e, bold(q))$ from a possibly nonlinear elastic law;
+  here the update is $bold(sigma) arrow.l bold(sigma) - Delta lambda bold(D)^e bold(m)$ with $bold(D)^e$ re-evaluated at each iterate. Identical for constant $bold(D)^e$ (MCSS).
+- *Failure modes, not addressed in the paper:* denominator $<= 0$ (softening exceeds the elastic
+  stiffness, line 70) and `max_return_iters` exceeded (line 92) both end with `error stop`.
+- *Negative $Delta lambda$* is allowed and logged (@sec-cp-negative); the paper's Kuhn–Tucker condition (2b)
+  requires $dot(gamma) >= 0$ but the iteration does not enforce it.
+
+=== Negative $Delta lambda$ <sec-cp-negative>
+
+*Decision (2026-09-30):* do not stop. The iteration continues; `update_hardening` with $Delta lambda < 0$ still
+*accumulates* damage ($epsilon_q^p$ grows by $|Delta lambda| thin epsilon_q ("dev" bold(m))$), on the reasoning that later iterations may
+reverse the overshoot. Each occurrence is logged through the stdlib logger (line 81):
+```
+WARN: negative plastic multiplier: iteration 2, dlambda = -2.1892E-09, F = -2.3131E-05
+```
+*Alternative (open, to be tested):* sign the deviatoric plastic strain increment by the flow direction, so
+an overshoot correction removes the damage the overshoot added instead of adding more.
+
+*Finding.* With softening the first cut *systematically overshoots inside* the surface, so iteration 2
+has $Delta lambda < 0$ on almost every plastic increment. In the single-element suite: 4941 warnings, all at
+iteration 2, $Delta lambda in [-1.3 times 10^(-6), -10^(-12)]$, with $F approx -10^(-5)$ kPa at the overshoot. The convexity
+argument that suggests iterates approach from outside does not survive the linearisation of the
+softening term. The damage added per overshoot is $O(10^(-9))$ here, but the *log volume* would be one line
+per Gauss point per increment in a real analysis (open).
+
+=== Verification
+
+- The three path-invariant single-element tests (simple shear and isochoric compression to residual,
+  cyclic simple shear) pass under the cutting plane (@sec-single-element).
+- *Convergence to Euler.* Simple shear to $gamma_12 = 0.03$, compared with Euler in 3000 increments:
+  #table(
+    columns: (auto, auto, auto),
+    table.header([*Increments*], [*Rel. stress error*], [*Rel. $epsilon_q^p$ error*]),
+    [30], [$8.7 times 10^(-3)$], [$4.7 times 10^(-4)$],
+    [300], [$8.7 times 10^(-4)$], [$4.3 times 10^(-5)$],
+    [3000], [$8.7 times 10^(-5)$], [$4.3 times 10^(-6)$],
+  )
+  First order in the increment size (no substepping). The test requires the errors to decrease and the
+  finest to be below $10^(-3)$.
+- *$H$ does not change the converged answer.* Dropping $H$ from the denominator (mutation) passes every test:
+  each iteration re-evaluates $F$ with the updated state, so the fixed point $F = 0$ is independent of $H$;
+  $H$ should only affect how fast the iteration converges (iteration counts not yet measured). Skipping the state update (mutation) fails the tests.
+- The "one increment matches the fine path" test stays Euler-only: without substepping the cutting
+  plane's accuracy depends on the increment size.
 
 === Reference implementations
 
@@ -220,34 +274,8 @@ is already provided by `csm_model_t`. The denominator is the same as in @H-def.
   [Denominator / $Delta lambda$ sign], [Not checked], [Not checked],
   [Defects], [`eta_yu = Mu - dil_u*(1.0 * No)` before the loop vs `(1.0 - No)` inside it], [Elastic branch sets `EpsP(:) = 0`, wiping the accumulated plastic strain],
 )
-The proposed implementation follows the legacy MCSS structure (which matches the paper) without these
-defects. The defects are logged in @sec-bug-log.
-
-=== Proposed design
-
-- New #code("src/integrators/cutting_plane.f90"): `cutting_plane(model, sig, deps, iparams)`, same interface as
-  `euler_substep`, dispatched by `integrate_stress`. Own implementation, not shared with `correct_drift`
-  (@sec-design-shared).
-- Convergence: $|F| < "ftol"$. Failure: `error stop`, as for the Euler integrator.
-- Denominator $bold(n) dot bold(D)^e bold(m) - H <= 0$: softening exceeds what the elastic stiffness can carry (loss of
-  uniqueness); `error stop`. Neither reference checks it.
-- DDSDDE stays elastic (no consistent algorithmic tangent), as with the Euler integrator. Plane stress
-  is out of scope (deferred).
-- Tests: the path-invariant single-element tests run under both integrators; a new test checks that
-  cutting-plane results approach Euler's as the increment shrinks. The "one increment matches the fine
-  path to $10^(-3)$" test stays Euler-only: without substepping, cutting-plane accuracy depends on the
-  increment size.
-
-=== Open decisions
-
-+ *Iteration cap.* Proposed: a new `integrator_params_t` field `max_return_iters` (default 100?) rather
-  than reusing `max_substeps`, since they count different things.
-+ *Negative $Delta lambda$.* For convex $F$ the tangent-plane step should approach the surface from outside, so
-  $Delta lambda >= 0$. If an iterate overshoots inside, $Delta lambda < 0$ runs plastic flow backwards and, with the
-  accumulated $epsilon_q^p$, *adds* damage. Proposed: require $Delta lambda >= 0$ (matching @sec-drift) and `error stop` if
-  an iterate lands inside by more than `ftol`. Alternative: accept the overshoot as converged.
-+ *Check against the paper.* Confirm @cp-iter and the paper's accuracy/convergence statements, and cite
-  its box and equation numbers here.
+The generic implementation follows the legacy MCSS structure (which matches the paper) without these
+defects; they are logged in @sec-bug-log.
 
 == Design note: shared return step (not adopted) <sec-design-shared>
 
@@ -479,8 +507,8 @@ correction, fallback to normal correction). Its step-size factor is limited to $
 *Legacy 1: cutting-plane return* (Ortiz & Simo 1986; legacy `MCSS_Ortiz_Simo_Integration`). Iterates from the elastic predictor back to the yield surface:
 $ d lambda = F / (bold(n) dot bold(D)^e bold(m) - H), quad
   bold(sigma) <- bold(sigma) - d lambda thin bold(D)^e bold(m) $
-with $H$ as in @H-def, iterating until $|F| < "FTOL"$ or the iteration limit. Not yet ported
-(`integrate_stress` stops with "cutting_plane not yet implemented"; CMNAME tag `_INTEG_CUTTING_PLANE`).
+with $H$ as in @H-def, iterating until $|F| < "FTOL"$ or the iteration limit. Now implemented generically
+(@sec-cutting-plane).
 
 == FD checks
 
@@ -589,7 +617,11 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-28], [`max_drift_iters` (100) and `max_intersection_iters` (1000) user-settable; failure is `error stop`], [No silent non-convergence], [@sec-drift, @sec-split], [`3efcf44`],
   [09-29], [gfortran is the base compiler; LFortran optional (was the default from 09-27, `24c253f`)], [LFortran still alpha; allows `stdlib_linalg` `det`/`solve`], [—], [`09420eb`],
   [09-30], [Invariants, Voigt helpers and conventions, elastic conversions moved to `csm-tensors`], [Shared with `element-driver` and `fumat`], [—], [`d06c357`],
-  [09-30], [Cutting-plane design proposed; iteration cap and $Delta lambda$ sign rule open], [—], [@sec-cutting-plane], [—],
+  [09-30], [Cutting-plane return implemented as a generic integrator (Ortiz & Simo 1986, Table I)], [Second integrator; cross-checks Euler], [@sec-cutting-plane], [this commit],
+  [09-30], [`integrator_params_t` moved to its own module; `max_return_iters` = 1000], [Shared by both integrators; user-settable cap], [@sec-cutting-plane], [this commit],
+  [09-30], [Cutting plane: negative $Delta lambda$ continues, accumulates damage, and is logged (stdlib logger); not `error stop`], [Later iterations may reverse the overshoot; study before deciding. Signed-increment alternative open], [@sec-cp-negative], [this commit],
+  [09-30], [Cutting plane converges on absolute `ftol` (departs paper's relative $"TOL" |phi^((0))|$)], [Same meaning as the Euler integrator and `PROPS(11)`], [@sec-cutting-plane], [this commit],
+  [09-30], [Cutting plane: denominator $<= 0$ and `max_return_iters` exceeded end with `error stop`], [Consistent with the Euler integrator's failure handling], [@sec-cutting-plane], [this commit],
 )
 
 == Bugs <sec-bug-log>
@@ -628,4 +660,4 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
 + Drained (stress-controlled) triaxial tests: done in a separate testing repo, not here.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
-+ Port the cutting-plane return (Ortiz & Simo 1986) as a generic integrator.
++ Cutting plane: decide the negative-$Delta lambda$ treatment (accumulate vs signed increment) and the log volume (@sec-cp-negative).

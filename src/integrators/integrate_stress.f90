@@ -12,7 +12,9 @@
 module mod_integrate_stress
    use mod_csm_kinds,     only: wp
    use mod_csm_model,     only: csm_model_t
-   use mod_euler_substep, only: euler_substep, integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
+   use mod_euler_substep,     only: euler_substep
+   use mod_cutting_plane,     only: cutting_plane
+   use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    implicit none
    private
    public :: integrate_stress
@@ -44,7 +46,7 @@ contains
          call euler_substep(model, sig, deps, iparams)
 
       case(INTEGRATION_CUTTING_PLANE)
-         error stop "integrate_stress: cutting_plane not yet implemented"
+         call cutting_plane(model, sig, deps, iparams)
 
       case default
          error stop "integrate_stress: unknown integration method"
