@@ -13,14 +13,15 @@ the generic stress integrator; one chapter per constitutive model (currently MCS
 #proposed a correction not yet implemented;
 #departure the new model deliberately differs from legacy.
 
-Code references are `file:line` in the working tree (2026-09-27).
+Code references are `file:line` in the working tree. Paths starting `csm-tensors/` are in the shared
+library `../csm-tensors` (invariants, Voigt helpers and elastic conversions moved there on 2026-09-30).
 #code("mcss_functions.f90") = #code("src/models/mohr_coulomb_ss/mcss_functions.f90");
 legacy code is in #code("legacy/mohr_coulomb_ss/") (#code("umat_mcss_legacy.f90"), #code("mcss_functions.f90")).
 
 = Conventions <sec-conventions>
 
 - *Voigt order* (internal): $[11, 22, 33, 12, 13, 23]$. Legacy and Anura3D use $[11, 22, 33, 12, 23, 13]$;
-  the UMAT wrapper reorders (#code("src/conventions/voigt_conventions.f90")).
+  the UMAT wrapper reorders (#code("csm-tensors/src/voigt/voigt_conventions.f90")).
 - *Sign*: compression negative, so $p < 0$ in compression.
 - *Stress-derivative vectors* (e.g. $partial F \/ partial bold(sigma)$) carry *doubled* shear entries:
   slot 4 is $partial F \/ partial sigma_12 + partial F \/ partial sigma_21$. A finite difference that
@@ -32,7 +33,7 @@ legacy code is in #code("legacy/mohr_coulomb_ss/") (#code("umat_mcss_legacy.f90"
   $ p = 1/3 (sigma_1 + sigma_2 + sigma_3), quad
     J_2 = 1/6 [(sigma_1 - sigma_2)^2 + (sigma_1 - sigma_3)^2 + (sigma_2 - sigma_3)^2] + tau_12^2 + tau_23^2 + tau_13^2, quad
     J = sqrt(J_2), quad J_3 = det bold(s) $
-- *Lode angle* (#code("stress_invariants.f90:81-88")), with $sin 3 theta$ clamped to $[-1, 1]$ against round-off:
+- *Lode angle* (#code("csm-tensors/src/invariants/stress_invariants.f90:84-91")), with $sin 3 theta$ clamped to $[-1, 1]$ against round-off:
   $ sin 3 theta = -(3 sqrt(3))/2 J_3 / J^3, quad theta in [-pi\/6, pi\/6]. $ <lode>
 
 = Stress integration <sec-integration>
@@ -188,7 +189,67 @@ so the fallback returns to the surface and keeps the damage invariants.
   `PNEWDT < 1` (let the solver cut the step) is a possible later change.
 - No test triggers the normal-correction fallback naturally; it is covered only by the mutation check.
 
-== Design note: shared return step (not adopted)
+== Cutting-plane return #proposed <sec-cutting-plane>
+
+Not yet implemented: `integrate_stress` stops with "cutting_plane not yet implemented" when CMNAME
+selects `_INTEG_CUTTING_PLANE`. This section records the proposed design (2026-09-30) and the decisions
+still open. *The algorithm below is written from the description of Ortiz & Simo (1986); it has not yet
+been checked against the paper, which is not in the repository.*
+
+=== Algorithm (Ortiz & Simo 1986)
+
+Given $(bold(sigma)_n, bold(kappa)_n)$ and the total increment $Delta bold(epsilon)$, start from the elastic trial state (no substepping, no
+elastic–plastic split) and iterate:
+$ bold(sigma)^((0)) = bold(sigma)_n + bold(D)^e Delta bold(epsilon), quad bold(kappa)^((0)) = bold(kappa)_n $
+$ Delta lambda^((k)) &= F^((k)) / (bold(n)^((k)) dot bold(D)^e bold(m)^((k)) - H^((k))) \
+  bold(sigma)^((k+1)) &= bold(sigma)^((k)) - Delta lambda^((k)) bold(D)^e bold(m)^((k)) \
+  bold(kappa)^((k+1)) &= bold(kappa)^((k)) "advanced by" Delta bold(epsilon)^p = Delta lambda^((k)) bold(m)^((k)) $ <cp-iter>
+until $|F^((k))| < "ftol"$, with $bold(n), bold(m), H$ evaluated at the current iterate. Each iteration replaces the
+yield surface by its tangent plane at the current iterate and returns onto it, hence the name. Only
+first derivatives are needed (closest-point projection also needs the Hessian of $G$); every quantity
+is already provided by `csm_model_t`. The denominator is the same as in @H-def.
+
+=== Reference implementations
+
+#table(
+  columns: (auto, 1fr, 1fr),
+  table.header([], [*MCSR* (#code("src/models/mohr_coulomb_sr/mcsr_cutting_plane.f90"))], [*Legacy MCSS* (`MCSS_Ortiz_Simo_Integration`)]),
+  [$bold(n), bold(m), H$ per iteration], [Partly: the hardening derivative `a` and the dilatancy are frozen before the loop], [Yes],
+  [State per iteration], [Only $M$ and the stress ratio], [Yes ($c, phi, psi$ from $bold(epsilon)^p$)],
+  [Iteration cap], [Returns the unconverged stress silently], [Returns the unconverged stress silently; prints the iteration count on every call],
+  [Denominator / $Delta lambda$ sign], [Not checked], [Not checked],
+  [Defects], [`eta_yu = Mu - dil_u*(1.0 * No)` before the loop vs `(1.0 - No)` inside it], [Elastic branch sets `EpsP(:) = 0`, wiping the accumulated plastic strain],
+)
+The proposed implementation follows the legacy MCSS structure (which matches the paper) without these
+defects. The defects are logged in @sec-bug-log.
+
+=== Proposed design
+
+- New #code("src/integrators/cutting_plane.f90"): `cutting_plane(model, sig, deps, iparams)`, same interface as
+  `euler_substep`, dispatched by `integrate_stress`. Own implementation, not shared with `correct_drift`
+  (@sec-design-shared).
+- Convergence: $|F| < "ftol"$. Failure: `error stop`, as for the Euler integrator.
+- Denominator $bold(n) dot bold(D)^e bold(m) - H <= 0$: softening exceeds what the elastic stiffness can carry (loss of
+  uniqueness); `error stop`. Neither reference checks it.
+- DDSDDE stays elastic (no consistent algorithmic tangent), as with the Euler integrator. Plane stress
+  is out of scope (deferred).
+- Tests: the path-invariant single-element tests run under both integrators; a new test checks that
+  cutting-plane results approach Euler's as the increment shrinks. The "one increment matches the fine
+  path to $10^(-3)$" test stays Euler-only: without substepping, cutting-plane accuracy depends on the
+  increment size.
+
+=== Open decisions
+
++ *Iteration cap.* Proposed: a new `integrator_params_t` field `max_return_iters` (default 100?) rather
+  than reusing `max_substeps`, since they count different things.
++ *Negative $Delta lambda$.* For convex $F$ the tangent-plane step should approach the surface from outside, so
+  $Delta lambda >= 0$. If an iterate overshoots inside, $Delta lambda < 0$ runs plastic flow backwards and, with the
+  accumulated $epsilon_q^p$, *adds* damage. Proposed: require $Delta lambda >= 0$ (matching @sec-drift) and `error stop` if
+  an iterate lands inside by more than `ftol`. Alternative: accept the overshoot as converged.
++ *Check against the paper.* Confirm @cp-iter and the paper's accuracy/convergence statements, and cite
+  its box and equation numbers here.
+
+== Design note: shared return step (not adopted) <sec-design-shared>
 
 Drift correction and the cutting-plane return perform the same core step,
 $ d lambda = F / (bold(n) dot bold(D)^e bold(m) - H), quad bold(sigma) arrow.l bold(sigma) - d lambda thin bold(D)^e bold(m), quad bold(kappa) arrow.l bold(kappa)(d lambda thin bold(m)): $
@@ -278,7 +339,7 @@ $ (partial F)/(partial J_3) = (J^2 K K')/h dot (partial theta)/(partial J_3)
   = -sqrt(3)/2 dot K' dot (J K)/h dot 1/(J^2 cos 3 theta) quad arrow.l #code("line 309") $
 
 `jk_over_H` (line 305) is $J K \/ h$. The invariant gradients come from
-#code("stress_invariant_deriv.f90"): $partial J \/ partial bold(sigma) = (partial J_2 \/ partial bold(sigma)) \/ (2J)$
+#code("csm-tensors/src/invariants/stress_invariant_deriv.f90"): $partial J \/ partial bold(sigma) = (partial J_2 \/ partial bold(sigma)) \/ (2J)$
 (line 58, zeroed for $J < 10^(-4)$) and $partial J_3 \/ partial bold(sigma)$ (line 74).
 
 *FD evidence:* central difference in each Voigt slot matches to relative error $< 10^(-6)$ at a general
@@ -286,7 +347,7 @@ stress in the inner region and at a stress near triaxial compression in the oute
 
 == Equivalent plastic strain <sec-eq-strain>
 
-*Definition* (#code("strain_invariants.f90"), #code("voigt_utils.f90:44")): deviatoric-only norm (J#sub[2]-plasticity
+*Definition* (#code("csm-tensors/src/invariants/strain_invariants.f90:37"), #code("csm-tensors/src/voigt/voigt_utils.f90:44")): deviatoric-only norm (J#sub[2]-plasticity
 convention), with $e_i = epsilon_i - epsilon_v \/ 3$ for $i <= 3$ and engineering shear $gamma_i = epsilon_i$ for $i >= 4$:
 $ epsilon_q (bold(epsilon)) = sqrt(2/3 thin bold(e) : bold(e)) = sqrt(2/3) norm(bold(e)), quad
   norm(bold(e))^2 = sum_(i=1)^3 e_i^2 + 1/2 sum_(i=4)^6 gamma_i^2 $ <eq-def>
@@ -468,7 +529,8 @@ near-TXC stress $[-200, -100, -100.5, 0.2, 0, 0]$ kPa.
   [$H$], [$c_p = c_r = 0$ (cohesionless), virgin], [pass],
 )
 
-All 43 tests in the full suite pass under LFortran 0.61 and gfortran 15.2 with identical results.
+These results were first obtained under both LFortran 0.61 and gfortran 15.2 (identical). Since 2026-09-29 gfortran is the
+base compiler; the suite is verified with gfortran.
 
 *History.* The first run (total-strain law, $c$-dividing $partial F \/ partial c$) failed two cases:
 non-proportional (analytic 992.47 vs FD 110.60, fixed by @sec-accumulated) and cohesionless
@@ -491,7 +553,7 @@ an elastic increment ends with $F < "ftol"$, a plastic one with $|F| < 10^(-6)$ 
   [unload–reload], [$gamma_12$ to 0.01, then $-0.02$ in *one* increment], [matches the same reversal in 200 increments to $10^(-3)$ (@sec-split)],
 )
 
-All pass under both compilers (47 tests in total). *Sensitivity* (mutation checks, 2026-09-27): restoring the
+All pass (gfortran, the base compiler). *Sensitivity* (mutation checks, 2026-09-27): restoring the
 total-strain softening law fails the cyclic test at the first reverse yielding ("eps_p_eq decreased"),
 while the monotonic tests still pass, as expected, since the laws agree there; disabling drift
 correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first plastic increments.
@@ -499,6 +561,65 @@ correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first 
 Not yet covered here: plane stress (wrapper bug, see Open items) and the `max_substeps` `error stop`,
 which cannot be exercised in-process. Stress-controlled (drained triaxial) paths are tested in a
 separate testing repo.
+
+= Decision and bug log <ch-log>
+
+A running record: every design decision and every bug found gets a row, added in the commit that makes
+the decision or fixes the bug. Details stay in the section referenced.
+
+== Design decisions <sec-decision-log>
+
+#table(
+  columns: (auto, 1.4fr, 1.4fr, auto, auto),
+  align: (left, left, left, left, left),
+  table.header([*Date*], [*Decision*], [*Why*], [*Where*], [*Commit*]),
+  [09-27], [MCSS softening driven by the *accumulated* $epsilon_q^p = sum epsilon_q (Delta bold(epsilon)^p)$ (departs legacy)], [Damage-like model: strength must never recover when plastic flow reverses or turns], [@sec-accumulated], [`f53676d`],
+  [09-27], [$epsilon_q^p$ stored explicitly as `STATEV(10)`, not carried implicitly by $c, phi, psi$], [Standard output for localisation; any softening law; defined when $c_p = c_r$], [@sec-accumulated], [`f53676d`],
+  [09-27], [$epsilon_q$ with engineering-shear weighting $1/2 gamma^2$ (departs legacy $4/3 epsilon^2$)], [Solvers pass engineering shear strains], [@sec-eq-strain], [—],
+  [09-27], [Integration failure ends the analysis with `error stop`], [Simple for now; returning a status for `PNEWDT` is a possible later change], [@sec-substep], [`955a7a4`],
+  [09-27], [`max_substeps` (default 1000) counts accepted *and* rejected attempts; user-settable], [A run of rejections at `dt_min` is the case the cap must catch], [@sec-substep], [`955a7a4`],
+  [09-27], [Substep growth capped at `max_growth` = 2; no growth after a rejection], [Avoid reject/retry cycles; do not over-trust a small error estimate], [@sec-substep], [`955a7a4`],
+  [09-27], [`PROPS(12)` is the total substep attempts per increment (departs legacy)], [Legacy per-substep retry values are far too small as a total], [@sec-departures], [`955a7a4`],
+  [09-27], [Plane stress deferred], [Rare in geotechnical practice], [Open items], [`0928a8e`],
+  [09-27], [Stress-controlled (drained triaxial) tests live in a separate testing repo], [Keep this suite at unit / strain-controlled level], [@sec-single-element], [`eea3964`],
+  [09-27], [Ortiz–Simo integrator renamed *cutting plane* (`_INTEG_CUTTING_PLANE`, no alias)], [Describes the algorithm; authors kept as citation], [@sec-cutting-plane], [`2c3a88a`],
+  [09-27], [Math/physics notes in typst, one theory manual in `notes/`], [Readable PDFs; no repeated information], [—], [`9bc1ae7`],
+  [09-28], [Drift correction and cutting plane keep separate implementations], [Do not couple two routines still being validated], [@sec-design-shared], [`9ace502`],
+  [09-28], [Consistent drift correction only with $d lambda >= 0$ (departs Sloan and legacy)], [Backward plastic flow would add damage under accumulated $epsilon_q^p$], [@sec-drift], [`3efcf44`],
+  [09-28], [`max_drift_iters` (100) and `max_intersection_iters` (1000) user-settable; failure is `error stop`], [No silent non-convergence], [@sec-drift, @sec-split], [`3efcf44`],
+  [09-29], [gfortran is the base compiler; LFortran optional (was the default from 09-27, `24c253f`)], [LFortran still alpha; allows `stdlib_linalg` `det`/`solve`], [—], [`09420eb`],
+  [09-30], [Invariants, Voigt helpers and conventions, elastic conversions moved to `csm-tensors`], [Shared with `element-driver` and `fumat`], [—], [`d06c357`],
+  [09-30], [Cutting-plane design proposed; iteration cap and $Delta lambda$ sign rule open], [—], [@sec-cutting-plane], [—],
+)
+
+== Bugs <sec-bug-log>
+
+Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; recorded so it is not ported).
+
+#table(
+  columns: (auto, auto, 1.6fr, auto, auto),
+  align: (left, left, left, left, left),
+  table.header([*Found*], [*Where*], [*Bug*], [*Status*], [*Fix*]),
+  [09-27], [`mcss_hardening_modulus`], [$partial F \/ partial c$ divided by $c$: NaN for cohesionless material], [fixed], [`f53676d`],
+  [09-27], [`mcss_hardening_modulus`], [$d epsilon_q^p \/ d lambda = epsilon_q ("dev" bold(m))$ inconsistent with the total-strain law: $H$ 9× too large on non-proportional paths], [fixed], [`f53676d`],
+  [09-27], [`euler_substep`], [Infinite loop when a substep keeps failing at `dt_min`], [fixed], [`955a7a4`],
+  [09-27], [`euler_substep`], [Unbounded step growth (factor up to ≈ 9000)], [fixed], [`955a7a4`],
+  [09-27], [`euler_substep`], ["No growth after a rejection" guard was a no-op], [fixed], [`955a7a4`],
+  [09-27], [`correct_drift`], [$H$ omitted from the denominator; no fallback; no convergence check], [fixed], [`3efcf44`],
+  [09-27], [`find_yield_intersection`], [No elastic-unloading check: unload–reload increments integrated as plastic (58% stress error)], [fixed], [`3efcf44`],
+  [09-27], [`find_yield_intersection`], [Pegasus silently stopped after 50 iterations], [fixed], [`3efcf44`],
+  [09-27], [`umat_mcss` plane stress], [Stress integrated twice; bypasses the CMNAME integrator], [deferred], [—],
+  [09-27], [`umat_mcss`, `umat_linear`], [Voigt order hard-coded to Anura3D: σ13/σ23 swapped for Abaqus 3D], [open], [—],
+  [09-27], [`umat_mcss`], [DDSDDE is the elastic stiffness, not a consistent tangent (slow implicit convergence)], [open], [—],
+  [09-27], [legacy MCSS], [$epsilon_q$ uses tensor-shear weighting (4× shear contribution)], [legacy], [departure 2],
+  [09-27], [legacy MCSS], [$d epsilon_q \/ d bold(epsilon)^p = 0$ at a virgin state], [legacy], [departure 3],
+  [09-27], [legacy MCSS], [Softening from total strain: strength recovers on reversal], [legacy], [departure 1],
+  [09-27], [legacy MCSS], [No elastic-unloading check in the split], [legacy], [—],
+  [09-30], [legacy MCSS cutting plane], [Elastic branch sets `EpsP(:) = 0`], [legacy], [—],
+  [09-30], [legacy MCSS cutting plane], [Silent non-convergence; prints on every call], [legacy], [—],
+  [09-30], [MCSR cutting plane], [`(1.0 * No)` before the loop vs `(1.0 - No)` inside it], [open], [—],
+  [09-30], [MCSR cutting plane], [Hardening derivative and dilatancy frozen during the iteration; silent non-convergence], [open], [—],
+)
 
 = Open items
 

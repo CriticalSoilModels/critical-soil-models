@@ -82,6 +82,8 @@ typst compile notes/theory_manual.typ   # -> notes/theory_manual.pdf
 ```
 
 Tie each equation to the `file:line` it verifies, and keep those references current.
+Record every design decision and every bug found (fixed, open, deferred, or legacy-only) as a row in
+the "Decision and bug log" chapter of `notes/theory_manual.typ`, in the same commit as the change.
 Software design docs (`ARCHITECTURE.md`, `CONVENTIONS.md`, `TODO.md`) stay in Markdown.
 
 ### Key Files
