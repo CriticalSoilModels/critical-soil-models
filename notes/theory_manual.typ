@@ -894,9 +894,9 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [MCSR port proposed: operator split for rate effects, consistent Lode-dependent $F$, accumulated $epsilon_q^p$, generic integrators; decisions open], [Rate dependence does not fit `csm_model_t` as is], [@ch-mcsr], [—],
   [09-30], [Bingham port proposed: standalone update or a base-type stress-update hook (shared with MCSR); decisions open], [Fluid regime is not a plastic return and needs $Delta t$], [@ch-bingham], [—],
   [09-30], [Bingham code cleaned up in place (csm-tensors helpers, one 6-component path, private module); behaviour pinned by tests before and after; legacy copy kept], [Readable base for the port], [@sec-bingham-cleanup], [`7b9e168`],
-  [09-30], [GPU design principles recorded: physics in pure procedures on plain-data params/state; integrators are free procedures with method and `iparams` passed in; class layer thin and shallow; a model need not use it], [Keep the GPU path (flat integrators + pure functions) open; principles existed in `ARCHITECTURE.md` but were not in the manual], [@ch-principles], [this commit],
-  [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [this commit],
-  [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [this commit],
+  [09-30], [GPU design principles recorded: physics in pure procedures on plain-data params/state; integrators are free procedures with method and `iparams` passed in; class layer thin and shallow; a model need not use it], [Keep the GPU path (flat integrators + pure functions) open; principles existed in `ARCHITECTURE.md` but were not in the manual], [@ch-principles], [`18aa83d`],
+  [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [`18aa83d`],
+  [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [`18aa83d`],
 )
 
 == Bugs <sec-bug-log>
