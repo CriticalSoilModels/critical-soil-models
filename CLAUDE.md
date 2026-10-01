@@ -86,6 +86,13 @@ Record every design decision and every bug found (fixed, open, deferred, or lega
 the "Decision and bug log" chapter of `notes/theory_manual.typ`, in the same commit as the change.
 Software design docs (`ARCHITECTURE.md`, `CONVENTIONS.md`, `TODO.md`) stay in Markdown.
 
+### Public API
+
+`src/critical-soil-models.f90` defines module `critical_soil_models`, the single module users import
+(`use critical_soil_models`, like `use fortplot`). It is `private` by default and re-exports only the
+user-facing names. When adding a model or integrator, export its type, constructor and state helpers
+there and extend `test/test_public_api_suite.f90`, which compiles against that module alone.
+
 ### Key Files
 
 - `fpm.toml` — build configuration; `stdlib` dependency path is `../../stdlib`

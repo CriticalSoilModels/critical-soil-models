@@ -19,6 +19,26 @@ Hence, there are two overarching goals for this repo. The first is to collect, a
 
 As pointed out in (*Kayenta Paper Add Here*) it is extremly difficult to figure out if a bug is caused by your constitutive model or the numerical technique, when the constitutive strongly embeded in the PDE solver. A split framework allows the constitutive relations to crows source testing and validation to a much higher degree. 
 
+## Usage
+
+Everything user-facing comes from one module:
+
+```fortran
+use critical_soil_models
+```
+
+It exports the working precision `wp`, the base type `csm_model_t`, the stress integrators
+(`integrate_stress` with `INTEGRATION_EULER` or `INTEGRATION_CUTTING_PLANE`, and `integrator_params_t`),
+and each model's type, constructor and state helpers (e.g. `mcss_model_t`, `mcss_from_props`,
+`mcss_load_state`, `mcss_save_state`). A complete simple-shear example is in `example/demo.f90`:
+
+```bash
+fpm run --example demo
+```
+
+Solvers using the Abaqus-style interface link the external `UMAT` subroutine (`src/umat.f90`) instead.
+Stress/strain invariants and Voigt helpers live in the companion library `csm-tensors`.
+
 ## Soil Models that we aim to include:
 (Assme the model is in 3D unless otherwise specified)
 - [x] **Linear Elastic**

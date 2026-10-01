@@ -1,16 +1,64 @@
-! Top-level library module — exports model types for programmatic use.
-! UMATs are accessed through the single UMAT entry point in src/umat.f90.
+! Public API of critical-soil-models. Users import everything they need with
+!
+!    use critical_soil_models
+!
+! Only the names listed below are exported. Internal modules (per-model pure
+! functions, UMAT wrappers, CMNAME parsing) stay private to the library. Solvers
+! that call the Abaqus-style interface link the external UMAT in src/umat.f90.
+! Invariants, Voigt helpers and elastic conversions are in csm-tensors.
 module critical_soil_models
-   use mod_le_functions,         only: le_params_t, le_state_t, &
-                                        le_yield_fn, le_flow_rule, le_plastic_potential, &
-                                        le_update_hardening, le_elastic_stiffness
+   ! Kinds
+   use mod_csm_kinds,            only: wp
+
+   ! Base type every model extends
+   use mod_csm_model,            only: csm_model_t
+
+   ! Stress integration
+   use mod_integrate_stress,     only: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
+   use mod_euler_substep,        only: euler_substep
+   use mod_cutting_plane,        only: cutting_plane
+   use mod_integrator_params,    only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
+                                       DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH, &
+                                       DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS, &
+                                       DEFAULT_MAX_RETURN_ITERS
+
+   ! Linear elastic
    use mod_linear_elastic_model, only: linear_elastic_model_t, le_from_props
-   use mod_mcss_model,           only: mcss_model_t
+   use mod_le_types,             only: le_params_t, le_state_t
+
+   ! Mohr-Coulomb strain softening (MCSS)
+   use mod_mcss_model,           only: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
+   use mod_mcss_types,           only: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
+
    implicit none
+   private
+
+   ! Kinds
+   public :: wp
+
+   ! Base type
+   public :: csm_model_t
+
+   ! Stress integration
+   public :: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
+   public :: euler_substep, cutting_plane
+   public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
+   public :: DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH
+   public :: DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS, DEFAULT_MAX_RETURN_ITERS
+
+   ! Linear elastic
+   public :: linear_elastic_model_t, le_from_props, le_params_t, le_state_t
+
+   ! MCSS
+   public :: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
+   public :: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
+
+   ! Utilities
+   public :: print_banner
 
 contains
+
    subroutine print_banner()
-      implicit none
       print *, " "
       print *, "---------------------------------------"
       print *, " Critical Soil Models Module for Fortran"
