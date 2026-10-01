@@ -597,6 +597,123 @@ Not yet covered here: plane stress (wrapper bug, see Open items) and the `max_su
 which cannot be exercised in-process. Stress-controlled (drained triaxial) paths are tested in a
 separate testing repo.
 
+= Mohr–Coulomb with strain-rate effects (MCSR): port #proposed <ch-mcsr>
+
+Status (2026-09-30): proposed, not started. This chapter records the legacy implementation, where it
+does not fit the architecture, the decisions needed before the port, and defects found while reading
+it. Legacy code is in #code("src/models/mohr_coulomb_sr/") (abbreviated `mcsr/` below); it is compiled but
+not reachable from `UMAT`. Source model: "Constitutive modelling of non-cohesive soils under high-strain
+rates", _Géotechnique_, doi 10.1680/jgeot.21.00192. *The equations below are read from the code; they have
+not been checked against the paper, which is not in the repository.*
+
+== Legacy model as implemented <sec-mcsr-legacy>
+
+*Yield function* (#code("mcsr/yield_function.f90:65")), compression negative:
+$ F = q + eta_y p, quad eta_y = M(theta) - D (1 - N) $ <mcsr-yield>
+with Lode-dependent critical stress ratio (#code("mcsr/state_parameters.f90:125"))
+$ M(theta) = M_"tc" (1 + 0.25 cos(3/2 theta + pi/4)^(1.2)) $ <mcsr-M>
+and Nova's coupling coefficient $N$. $eta_y$ is stored as a state variable: $M$ is evaluated at the
+start-of-increment Lode angle (#code("mcsr/mcsr_core.f90:105")) and held fixed for the whole increment
+(line 362).
+
+*Flow direction* (#code("mcsr/plastic_potential.f90:30")), non-associated, no Lode term:
+$ bold(m) = (partial G)/(partial bold(sigma)) = -D (partial p)/(partial bold(sigma)) + (partial q)/(partial bold(sigma)) $
+
+*Dilatancy* (#code("mcsr/state_parameters.f90:149")): rises to a peak at $epsilon_q^p = 1\/h$, then decays,
+$ D = h thin D_min^* thin epsilon_q^p thin e^(1 - h epsilon_q^p), quad
+  D_min^* = cases(D_min (I \/ I_0)^(alpha_D) & "rate update active", D_min & "otherwise") $ <mcsr-dil>
+with $epsilon_q^p = epsilon_q (bold(epsilon)^p)$ of the *total* plastic strain.
+
+*Rate dependence.*
+- Strain rate $dot(bold(epsilon)) = Delta bold(epsilon) \/ Delta t$ (#code("mcsr/umat_mcsr_legacy.f90:192")), optionally smoothed over the last $N_S$
+  increments (#code("mcsr/mcsr_core.f90:141-157"), state $N_i$, $Sigma dot(epsilon)$).
+- Inertial number (#code("mcsr/state_parameters.f90:61")): $I = D_"part" thin dot(epsilon)_q thin sqrt(G_s \/ |p|)$.
+- `check4crossing` (line 94) activates rate updates when $I$ is above the reference $I_0$ now or at the
+  previous increment. Then (#code("mcsr/state_parameters.f90:165,171"))
+  $ G = G_0 (I \/ I_0)^(alpha_G), quad K = K_0(G, nu) (I \/ I_0)^(alpha_K), $
+  and $D_min^*$ as in @mcsr-dil. These updates are applied at the start of the increment
+  (#code("mcsr/mcsr_core.f90:179-185")) *and* again inside each plastic substep.
+- *Viscous terms inside the plastic multiplier* (#code("mcsr/mcsr_substepping.f90:248-284")), with
+  $L = partial F \/ partial D = -p (1 - N)$, $bold(a) = partial D \/ partial bold(epsilon)^p$, $b = partial D \/ partial I$:
+  $ d lambda = (bold(n) dot bold(D)^e d bold(epsilon) + [L b thin d I]) / (bold(n) dot bold(D)^e bold(m) - L thin bold(a) dot bold(m) + [H_"vp"]) $
+  The bracketed terms are alternatives selected by `PROPS(15)`: Olzak & Perzyna adds $L b thin d I$ to the
+  numerator; "Wang" (original) adds $H_"vp" prop 1 \/ (Delta t thin Delta T)$ to the denominator.
+
+*Integration.* MCSR carries its own modified-Euler substepping with Newton elastic–plastic split and
+drift correction (#code("mcsr/mcsr_substepping.f90")) and its own cutting plane (@sec-cutting-plane, reference
+table), selected by `PROPS(18)`.
+
+*State* (14 `STATEV`): $G$, $K$, $eta_y$, $D$, $I$, yield flag, $bold(epsilon)^p$ (6), $N_i$, $Sigma dot(epsilon)$.
+*Properties* (18 `PROPS`): $G_0$, $nu$, $M_"tc"$, $N$, $D_min$, $h$, $alpha_G$, $alpha_K$, $alpha_D$, $D_"part"$, $G_s$, reference rate $I_0$,
+smoothing switch, $N_S$, viscous-formulation switch, FTOL, max iterations, integration switch.
+
+== Fit with the architecture
+
+What maps directly onto `csm_model_t`: $F$, $bold(n)$, $bold(m)$, the elastic stiffness from the state $G, K$,
+and $H = -L thin bold(a) dot bold(m)$ for the rate-independent part. The generic integrators then replace MCSR's
+own (@sec-integration). What does *not* map:
++ *Time.* No deferred procedure receives $Delta t$ or the strain rate; `update_hardening(deps_p)` sees only
+  the plastic strain (also noted in `future_considerations.md`, item 4).
++ *Rate forcing inside the plastic step.* The $L b thin d I$ numerator term is a change of state driven by
+  $d I$, not by $d lambda$; the generic consistency condition @H-def has no slot for it. $H_"vp"$ depends on
+  $Delta t$ and the pseudo-time substep $Delta T$, which the model never sees.
++ *Frozen $M$.* $F$ as evaluated uses a stored $eta_y$, i.e. a cone with no Lode dependence within the
+  increment, while the gradient (#code("mcsr/yield_function.f90:53")) includes $partial M \/ partial theta$. The generic FD check
+  (@sec-H) would flag this mismatch.
+
+== Decisions <sec-mcsr-decisions>
+
++ *How rate dependence enters.* _Proposed:_ operator split. Add a type-bound procedure
+  `update_rate(sig, deps, dt)` to `csm_model_t` with a no-op default (MCSS and linear elastic unchanged).
+  The UMAT wrapper calls it before `integrate_stress`; MCSR computes $dot(bold(epsilon))$, the smoothing, $I$ and the
+  crossing check there and updates $G$, $K$ and $D_min^*$ in its state. Integrators stay rate-free.
+  _Cost:_ the in-step viscous terms (both variants) are replaced by the pre-step update and `PROPS(15)`
+  loses its meaning; to be quantified against legacy runs. _Alternative:_ pass `dt` into
+  `integrate_stress` and extend the interface with rate terms; more faithful, but every model and
+  integrator carries it.
++ *Lode dependence of $F$.* _Proposed:_ $F = q + (M(theta(bold(sigma))) - D(1 - N)) p$ evaluated consistently, with $D$ (not
+  $eta_y$) as the state; the gradient then includes $partial M \/ partial theta$ consistently and the FD check verifies it.
++ *Total vs accumulated $epsilon_q^p$ in @mcsr-dil.* Past the peak the dilatancy softens like damage, so the
+  total-strain law recovers strength on flow reversal (as for MCSS, @sec-accumulated). _Proposed:_
+  accumulated, matching MCSS.
++ *Inertial number units.* The code's own TODO: $I = D_"part" dot(epsilon)_q sqrt(G_s \/ |p|)$ is not dimensionless (specific
+  gravity $G_s$ where a density belongs; $D_"part"$ in mm). _Options:_ port as-is first so results can be
+  compared with legacy, then fix with a test; or fix during the port.
++ *Integrators and file layout.* _Proposed:_ MCSR's own Euler, Newton split, drift correction and cutting
+  plane are dropped in favour of the generic integrators; legacy files move to `legacy/mohr_coulomb_sr/`
+  (as for MCSS); new `mcsr_types.f90`, `mcsr_functions.f90` (pure), `mcsr_model.f90`, `umat_mcsr.f90`;
+  `MCSR` added to the `UMAT` dispatch; Abaqus Voigt order (@sec-conventions).
+
+== Defects found in the legacy code
+
+Also logged in @sec-bug-log.
+- `MAXITER` is declared but its assignment is commented out (#code("mcsr/mcsr_core.f90:89")); it is used as the
+  iteration limit of `Newton_Raphson` (lines 241, 249) and of the substep retry test (line 346).
+- *Sign of $partial F \/ partial theta$.* From @mcsr-yield and @mcsr-M, $partial F \/ partial theta = p thin M'(theta) = -0.45 thin p thin M_"tc" cos(3/2 theta + pi/4)^(0.2) sin(3/2 theta + pi/4)$;
+  the code (#code("mcsr/yield_function.f90:20")) has the opposite sign. To be settled by the FD check after the port.
+- *Orientation of $M(theta)$.* With this library's Lode convention (@lode), triaxial compression is $theta = +pi\/6$,
+  where @mcsr-M gives $M = M_"tc"$, and triaxial extension $theta = -pi\/6$ gives $1.25 M_"tc"$: extension would be the
+  *stronger* direction. Possibly a Lode-sign difference from the paper; to be checked against it.
+- $eta_y$ is first initialised (#code("mcsr/mcsr_core.f90:123-125")) from the Lode angle of the *strain increment*, not
+  the stress.
+- Inertial-number units (decision 4) and the `(1.0 * No)` typo in the cutting plane
+  (#code("mcsr/mcsr_cutting_plane.f90:112")) are already logged.
+
+== Test plan
+
+- FD checks of $partial F \/ partial bold(sigma)$ (both Lode regions) and of $H$ through `fd_checks`, as for MCSS.
+- Single-element path invariants under both integrators; rate-independent limit ($alpha_G = alpha_K = alpha_D = 0$ or
+  $I <= I_0$) against legacy.
+- Rate effects: a constant-rate path above $I_0$ checks the $G, K, D_min^*$ scaling; quantify the operator-split
+  departure (decision 1) against legacy runs from `old_files/`.
+- `MCSR` through `UMAT` (Abaqus order) and the public module.
+
+== Open questions
+
++ The paper (doi 10.1680/jgeot.21.00192): needed to check @mcsr-M, the definition of $I$, and which viscous
+  formulation (Olzak & Perzyna or Wang) is intended.
++ Decisions 1–4 above.
+
 = Decision and bug log <ch-log>
 
 A running record: every design decision and every bug found gets a row, added in the commit that makes
@@ -631,6 +748,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Cutting plane: denominator $<= 0$ and `max_return_iters` exceeded end with `error stop`], [Consistent with the Euler integrator's failure handling], [@sec-cutting-plane], [`6166137`],
   [09-30], [Single public module `critical_soil_models` (`use critical_soil_models`); `private` by default, re-exports kinds, base type, integrators and each model's type/constructor/state helpers], [One import for users, as in fortplot; internal modules stay hidden], [—], [`44f615e`],
   [09-30], [Abaqus Voigt order $[11, 22, 33, 12, 13, 23]$ for all models *and* the UMAT interface; wrappers no longer reorder; `to_internal`/`from_internal`/`reorder_stiffness`/`ANURA3D_ORDER` exported for other solvers (departure 6)], [One convention everywhere; conversion is the caller's choice], [@sec-conventions], [`7dbb010`],
+  [09-30], [MCSR port proposed: operator split for rate effects, consistent Lode-dependent $F$, accumulated $epsilon_q^p$, generic integrators; decisions open], [Rate dependence does not fit `csm_model_t` as is], [@ch-mcsr], [—],
 )
 
 == Bugs <sec-bug-log>
@@ -662,6 +780,12 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-30], [legacy MCSS cutting plane], [Silent non-convergence; prints on every call], [legacy], [—],
   [09-30], [MCSR cutting plane], [`(1.0 * No)` before the loop vs `(1.0 - No)` inside it], [open], [—],
   [09-30], [MCSR cutting plane], [Hardening derivative and dilatancy frozen during the iteration; silent non-convergence], [open], [—],
+  [09-30], [MCSR core], [`MAXITER` never assigned (line 89 commented out) but used as the Newton and substep iteration limit], [open], [—],
+  [09-30], [MCSR yield function], [Sign of $partial F \/ partial theta$ opposite to the derivative of $M(theta)$ (to be confirmed by FD)], [open], [—],
+  [09-30], [MCSR $M(theta)$], [Under this library's Lode convention extension gets $1.25 M_"tc"$ and compression $M_"tc"$ (to check against the paper)], [open], [—],
+  [09-30], [MCSR core], [$F$ uses $eta_y$ frozen at the start-of-increment Lode angle; gradient includes $partial M \/ partial theta$ (function and gradient inconsistent)], [open], [—],
+  [09-30], [MCSR core], [$eta_y$ first initialised from the Lode angle of the strain increment, not the stress], [open], [—],
+  [09-30], [MCSR `Get_I_coeff`], [Inertial number not dimensionless ($G_s$ in place of a density; $D_"part"$ in mm); noted in the code's TODO], [open], [—],
 )
 
 = Open items
