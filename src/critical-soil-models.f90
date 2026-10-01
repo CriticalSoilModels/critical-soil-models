@@ -8,9 +8,19 @@
 ! functions, UMAT wrappers, CMNAME parsing) stay private to the library. Solvers
 ! that call the Abaqus-style interface link the external UMAT in src/umat.f90.
 ! Invariants, Voigt helpers and elastic conversions are in csm-tensors.
+!
+! Voigt order: every model and the UMAT use Abaqus order [11, 22, 33, 12, 13, 23].
+! For a solver with a different order, the reorder helpers below (from
+! csm-tensors) convert a 6-component vector or 6x6 stiffness, e.g. for Anura3D:
+!    sig = to_internal(sig_anura, ANURA3D_ORDER)        ! before the call
+!    sig_anura = from_internal(sig, ANURA3D_ORDER)      ! after the call
 module critical_soil_models
    ! Kinds
    use mod_csm_kinds,            only: wp
+
+   ! Voigt order conversion (csm-tensors)
+   use mod_voigt_conventions,    only: to_internal, from_internal, reorder_stiffness, &
+                                       ABAQUS_ORDER, ANURA3D_ORDER
 
    ! Base type every model extends
    use mod_csm_model,            only: csm_model_t
@@ -37,6 +47,9 @@ module critical_soil_models
 
    ! Kinds
    public :: wp
+
+   ! Voigt order conversion
+   public :: to_internal, from_internal, reorder_stiffness, ABAQUS_ORDER, ANURA3D_ORDER
 
    ! Base type
    public :: csm_model_t

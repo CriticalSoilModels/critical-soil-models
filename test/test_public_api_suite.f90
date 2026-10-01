@@ -5,7 +5,8 @@ module mod_test_public_api_suite
    use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
                                    mcss_save_state, linear_elastic_model_t, le_from_props, &
                                    integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
-                                   integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
+                                   integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
+                                   to_internal, from_internal, ANURA3D_ORDER
    use ieee_arithmetic, only: ieee_is_finite
    use testdrive,       only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -26,7 +27,8 @@ contains
       testsuite = [ &
          new_unittest("MCSS via PROPS/STATEV, Euler",         test_mcss_euler),         &
          new_unittest("MCSS via PROPS/STATEV, cutting plane", test_mcss_cutting_plane), &
-         new_unittest("linear elastic via le_from_props",     test_linear_elastic)      &
+         new_unittest("linear elastic via le_from_props",     test_linear_elastic),     &
+         new_unittest("Voigt reorder: Anura3D round trip",    test_voigt_reorder)       &
       ]
    end subroutine collect_public_api_suite
 
@@ -88,5 +90,21 @@ contains
                             INTEGRATION_EULER, DEFAULT_INTEGRATOR_PARAMS)
       call check(error, abs(sig(4) - 1.0_wp) < 1.0e-10_wp, .true., more="linear elastic: sig_12 /= G*gamma")
    end subroutine test_linear_elastic
+
+   subroutine test_voigt_reorder(error)
+      !! Anura3D [11,22,33,12,23,13] -> Abaqus [11,22,33,12,13,23] swaps slots 5 and 6;
+      !! from_internal undoes it.
+      type(error_type), allocatable, intent(out) :: error
+
+      real(wp), parameter :: SIG_ANURA(6) = [1.0_wp, 2.0_wp, 3.0_wp, 12.0_wp, 23.0_wp, 13.0_wp]
+      real(wp) :: sig(6)
+
+      sig = to_internal(SIG_ANURA, ANURA3D_ORDER)
+      call check(error, all(sig == [1.0_wp, 2.0_wp, 3.0_wp, 12.0_wp, 13.0_wp, 23.0_wp]), .true., &
+                 more="to_internal: Anura3D -> Abaqus order")
+      if (allocated(error)) return
+      call check(error, all(from_internal(sig, ANURA3D_ORDER) == SIG_ANURA), .true., &
+                 more="from_internal: round trip")
+   end subroutine test_voigt_reorder
 
 end module mod_test_public_api_suite

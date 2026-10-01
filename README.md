@@ -39,6 +39,15 @@ fpm run --example demo
 ```
 
 Solvers using the Abaqus-style interface link the external `UMAT` subroutine (`src/umat.f90`) instead.
+
+All models and the UMAT use **Abaqus Voigt order** `[11, 22, 33, 12, 13, 23]` with engineering shear
+strains. If your solver uses another order, convert before and after the call:
+
+```fortran
+use critical_soil_models, only: to_internal, from_internal, ANURA3D_ORDER
+sig    = to_internal(sig_anura3d, ANURA3D_ORDER)     ! solver order -> Abaqus order
+sig_anura3d = from_internal(sig, ANURA3D_ORDER)      ! Abaqus order -> solver order
+```
 Stress/strain invariants and Voigt helpers live in the companion library `csm-tensors`.
 
 ## Soil Models that we aim to include:

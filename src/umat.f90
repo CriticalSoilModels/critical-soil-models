@@ -13,6 +13,14 @@
 !
 ! Abaqus uppercases CMNAME before passing it; model names are matched
 ! in uppercase.  The integrator suffix is lowercased inside each model UMAT.
+!
+! Voigt order: STRESS, STRAN, DSTRAN and DDSDDE are in Abaqus order
+! [11, 22, 33, 12, 13, 23] (3D; 2D drops the absent components), with
+! engineering shear strains. This is also the library's internal order, so no
+! component is reordered. A solver with another order (e.g. Anura3D,
+! [11, 22, 33, 12, 23, 13]) converts before and after the call with
+! to_internal / from_internal / reorder_stiffness and ANURA3D_ORDER, exported by
+! critical_soil_models.
 
 subroutine UMAT(STRESS, STATEV, DDSDDE,          &
                 SSE, SPD, SCD,                   &

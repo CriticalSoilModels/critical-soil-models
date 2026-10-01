@@ -48,6 +48,9 @@
 !   5. PROPS(12) is the TOTAL number of substep attempts per increment (accepted +
 !      rejected). Legacy used it as the retry limit within a single substep, so
 !      legacy values (e.g. 10) are far too small here; use 0 for the default.
+!   6. UMAT arrays are in Abaqus Voigt order [11,22,33,12,13,23] (legacy: Anura3D
+!      order [11,22,33,12,23,13]). Convert with to_internal/from_internal and
+!      ANURA3D_ORDER (exported by critical_soil_models) if the solver differs.
 ! ---------------------------------------------------------------------------
 !
 ! STATEV layout (10 entries):

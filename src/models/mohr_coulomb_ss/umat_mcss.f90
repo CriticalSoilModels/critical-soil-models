@@ -10,11 +10,11 @@ contains
 ! Responsibilities of this wrapper — and ONLY this wrapper:
 !   1. Unpack PROPS/STATEV into typed model fields
 !   2. Determine problem dimensionality from NDI/NSHR
-!   3. Reorder Voigt components to internal convention
+!   3. (no reordering: solver arrays are in Abaqus order = internal order)
 !   4. Inflate solver vectors (NTENS) to internal 6-component form
 !   5. For plane stress: Newton iteration to find eps_33 (sig_33 = 0 constraint)
 !   6. Call the integrator
-!   7. Deflate and reorder back to solver convention
+!   7. Deflate back to solver NTENS components
 !   8. Pack model state back into STATEV
 !   9. Compute DDSDDE
 !
@@ -43,8 +43,7 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    use mod_euler_substep,     only: euler_substep
    use mod_integrate_stress,  only: integrate_stress, integrator_params_t
    use mod_cmname_parser,     only: integrator_name
-   use mod_voigt_conventions, only: to_internal, from_internal, ANURA3D_ORDER, &
-                                    problem_type, inflate, deflate, deflate_stiffness, &
+   use mod_voigt_conventions, only: problem_type, inflate, deflate, deflate_stiffness, &
                                     PROBLEM_PLANE_STRESS
 
    implicit none
@@ -83,12 +82,13 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    ptype = problem_type(NDI, NSHR)
 
    ! -----------------------------------------------------------------------
-   ! 3 & 4. Reorder to internal convention then inflate to 6 components
-   !        to_internal handles the Voigt component ordering (e.g. Anura3D swap)
-   !        inflate handles the 4->6 or 3->6 padding
+   ! 3. Inflate to 6 components (4->6 or 3->6 padding). Solver arrays are in
+   !    Abaqus Voigt order [11,22,33,12,13,23], which is the internal order:
+   !    no reordering here. Solvers with another order (e.g. Anura3D) convert
+   !    before and after the call (to_internal / from_internal in csm-tensors).
    ! -----------------------------------------------------------------------
-   sig6    = inflate(to_internal(STRESS(1:NTENS), ANURA3D_ORDER(1:NTENS)), ptype)
-   dstran6 = inflate(to_internal(DSTRAN(1:NTENS), ANURA3D_ORDER(1:NTENS)), ptype)
+   sig6    = inflate(STRESS(1:NTENS), ptype)
+   dstran6 = inflate(DSTRAN(1:NTENS), ptype)
 
    ! -----------------------------------------------------------------------
    ! 5. Plane stress: Newton iteration to find eps_33
@@ -110,9 +110,9 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
                          iparams=iparams)
 
    ! -----------------------------------------------------------------------
-   ! 7. Deflate and reorder back to solver convention
+   ! 7. Deflate back to the solver's NTENS components
    ! -----------------------------------------------------------------------
-   STRESS(1:NTENS) = from_internal(deflate(sig6, ptype), ANURA3D_ORDER(1:NTENS))
+   STRESS(1:NTENS) = deflate(sig6, ptype)
 
    ! -----------------------------------------------------------------------
    ! 8. Pack updated state

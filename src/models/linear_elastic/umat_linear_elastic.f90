@@ -29,8 +29,7 @@ subroutine umat_linear(STRESS, STATEV, DDSDDE,          &
    use mod_linear_elastic_model,  only: linear_elastic_model_t, le_from_props
    use mod_integrate_stress,      only: integrate_stress, integrator_params_t
    use mod_cmname_parser,         only: integrator_name
-   use mod_voigt_conventions,     only: to_internal, from_internal, ANURA3D_ORDER, &
-                                        problem_type, inflate, deflate, deflate_stiffness
+   use mod_voigt_conventions,     only: problem_type, inflate, deflate, deflate_stiffness
 
    implicit none
 
@@ -57,17 +56,19 @@ subroutine umat_linear(STRESS, STATEV, DDSDDE,          &
    ! 2. Problem dimensionality
    ptype = problem_type(NDI, NSHR)
 
-   ! 3 & 4. Reorder + inflate to 6-component internal form
-   sig6    = inflate(to_internal(STRESS(1:NTENS),  ANURA3D_ORDER(1:NTENS)), ptype)
-   dstran6 = inflate(to_internal(DSTRAN(1:NTENS),  ANURA3D_ORDER(1:NTENS)), ptype)
+   ! 3. Inflate to 6-component internal form. Solver arrays are in Abaqus Voigt
+   !    order, which is the internal order: no reordering here. Solvers with
+   !    another order convert first (to_internal / from_internal in csm-tensors).
+   sig6    = inflate(STRESS(1:NTENS), ptype)
+   dstran6 = inflate(DSTRAN(1:NTENS), ptype)
 
    ! 5. Integrate (F = -1 always → exits after elastic predictor)
    iparams = integrator_params_t(ftol=0.0_wp, stol=1.0e-4_wp, dt_min=1.0e-9_wp)
    call integrate_stress(model, sig6, dstran6, method=integrator_name(CMNAME), &
                          iparams=iparams)
 
-   ! 6. Deflate + reorder back to solver convention
-   STRESS(1:NTENS) = from_internal(deflate(sig6, ptype), ANURA3D_ORDER(1:NTENS))
+   ! 6. Deflate back to the solver's NTENS components
+   STRESS(1:NTENS) = deflate(sig6, ptype)
 
    ! 7. Tangent stiffness
    D6 = model%elastic_stiffness()
