@@ -630,7 +630,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Cutting plane converges on absolute `ftol` (departs paper's relative $"TOL" |phi^((0))|$)], [Same meaning as the Euler integrator and `PROPS(11)`], [@sec-cutting-plane], [`6166137`],
   [09-30], [Cutting plane: denominator $<= 0$ and `max_return_iters` exceeded end with `error stop`], [Consistent with the Euler integrator's failure handling], [@sec-cutting-plane], [`6166137`],
   [09-30], [Single public module `critical_soil_models` (`use critical_soil_models`); `private` by default, re-exports kinds, base type, integrators and each model's type/constructor/state helpers], [One import for users, as in fortplot; internal modules stay hidden], [—], [`44f615e`],
-  [09-30], [Abaqus Voigt order $[11, 22, 33, 12, 13, 23]$ for all models *and* the UMAT interface; wrappers no longer reorder; `to_internal`/`from_internal`/`reorder_stiffness`/`ANURA3D_ORDER` exported for other solvers (departure 6)], [One convention everywhere; conversion is the caller's choice], [@sec-conventions], [this commit],
+  [09-30], [Abaqus Voigt order $[11, 22, 33, 12, 13, 23]$ for all models *and* the UMAT interface; wrappers no longer reorder; `to_internal`/`from_internal`/`reorder_stiffness`/`ANURA3D_ORDER` exported for other solvers (departure 6)], [One convention everywhere; conversion is the caller's choice], [@sec-conventions], [`7dbb010`],
 )
 
 == Bugs <sec-bug-log>
@@ -650,8 +650,8 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-27], [`find_yield_intersection`], [No elastic-unloading check: unload–reload increments integrated as plastic (58% stress error)], [fixed], [`3efcf44`],
   [09-27], [`find_yield_intersection`], [Pegasus silently stopped after 50 iterations], [fixed], [`3efcf44`],
   [09-27], [`umat_mcss` plane stress], [Stress integrated twice; bypasses the CMNAME integrator], [deferred], [—],
-  [09-27], [`umat_mcss`, `umat_linear`], [Voigt order hard-coded to Anura3D: σ13/σ23 swapped for Abaqus 3D (UMAT test: 25 kPa stress error when reintroduced)], [fixed], [this commit],
-  [09-30], [`umat_mcss`, `umat_linear`], [`to_internal(STRESS(1:NTENS), ...)` with NTENS = 4 or 3 passed a short array to a 6-component dummy: out-of-bounds read in 2D], [fixed (call removed)], [this commit],
+  [09-27], [`umat_mcss`, `umat_linear`], [Voigt order hard-coded to Anura3D: σ13/σ23 swapped for Abaqus 3D (UMAT test: 25 kPa stress error when reintroduced)], [fixed], [`7dbb010`],
+  [09-30], [`umat_mcss`, `umat_linear`], [`to_internal(STRESS(1:NTENS), ...)` with NTENS = 4 or 3 passed a short array to a 6-component dummy: out-of-bounds read in 2D], [fixed (call removed)], [`7dbb010`],
   [09-30], [MCSR, NorSand, Bingham UMATs], [Voigt order not set to Abaqus (MCSR's Anura3D reorder is commented out; NorSand/Bingham unverified). Not reachable from `UMAT`], [open (on porting)], [—],
   [09-27], [`umat_mcss`], [DDSDDE is the elastic stiffness, not a consistent tangent (slow implicit convergence)], [open], [—],
   [09-27], [legacy MCSS], [$epsilon_q$ uses tensor-shear weighting (4× shear contribution)], [legacy], [departure 2],
