@@ -50,7 +50,7 @@ The UMAT interface already passes `DFGRD0`, `DFGRD1` (deformation gradients) and
 
 The current pseudocode hardcodes `stress(6)` and `dstrain(6)` everywhere. This breaks for:
 
-- **Plane strain / plane stress**: 4 components `[11, 22, 33, 12]`
+- **Plane strain**: 4 components `[11, 22, 33, 12]` (plane stress is not supported)
 - **Axisymmetric**: 4 components `[11, 22, 33, 12]` (where 33 is hoop)
 - **PM4Sand and other inherently 2D models**: only defined for plane strain
 

@@ -634,8 +634,8 @@ total-strain softening law fails the cyclic test at the first reverse yielding (
 while the monotonic tests still pass, as expected, since the laws agree there; disabling drift
 correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first plastic increments.
 
-Not yet covered here: plane stress (wrapper bug, see Open items) and the `max_substeps` `error stop`,
-which cannot be exercised in-process. Stress-controlled (drained triaxial) paths are tested in a
+Not yet covered here: the `max_substeps` `error stop`, which cannot be exercised in-process.
+Plane stress is not supported (removed 2026-10-01). Stress-controlled (drained triaxial) paths are tested in a
 separate testing repo.
 
 = Mohr–Coulomb with strain-rate effects (MCSR): port #proposed <ch-mcsr>
@@ -928,6 +928,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [`18aa83d`],
   [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [`18aa83d`],
   [09-30], [Bingham ported: `bingham_params_t` + pure functions + non-pure `bingham_update`; Newtonian fluid regime and start-of-increment switch kept; no tangent returned; $Delta t <= 0$ logged with stress unchanged; `esm_bingham` removed; UMAT wrapper deferred], [Direct, iteration-free update; logging kept out of the pure physics], [@sec-bingham-decisions], [`75d0433`],
+  [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [—],
 )
 
 == Bugs <sec-bug-log>
@@ -946,7 +947,7 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-27], [`correct_drift`], [$H$ omitted from the denominator; no fallback; no convergence check], [fixed], [`3efcf44`],
   [09-27], [`find_yield_intersection`], [No elastic-unloading check: unload–reload increments integrated as plastic (58% stress error)], [fixed], [`3efcf44`],
   [09-27], [`find_yield_intersection`], [Pegasus silently stopped after 50 iterations], [fixed], [`3efcf44`],
-  [09-27], [`umat_mcss` plane stress], [Stress integrated twice; bypasses the CMNAME integrator], [deferred], [—],
+  [09-27], [`umat_mcss` plane stress], [Stress integrated twice; bypasses the CMNAME integrator], [moot (plane stress removed 10-01)], [—],
   [09-27], [`umat_mcss`, `umat_linear`], [Voigt order hard-coded to Anura3D: σ13/σ23 swapped for Abaqus 3D (UMAT test: 25 kPa stress error when reintroduced)], [fixed], [`7dbb010`],
   [09-30], [`umat_mcss`, `umat_linear`], [`to_internal(STRESS(1:NTENS), ...)` with NTENS = 4 or 3 passed a short array to a 6-component dummy: out-of-bounds read in 2D], [fixed (call removed)], [`7dbb010`],
   [09-30], [MCSR, NorSand, Bingham UMATs], [Voigt order not set to Abaqus (MCSR's Anura3D reorder is commented out; NorSand/Bingham unverified). Not reachable from `UMAT`], [open (on porting)], [—],
@@ -974,7 +975,6 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
 = Open items
 
 + Add an outer-region ($|theta| >= theta_T$) case for $H$.
-+ Plane stress (deferred 2026-09-27, rare in geotechnics): `enforce_plane_stress` in #code("umat_mcss.f90") returns an integrated stress that step 6 integrates again. Fix before relying on it.
 + Drained (stress-controlled) triaxial tests: done in a separate testing repo, not here.
 + Before any legacy-vs-new single-element comparison, account for the differences in @sec-departures.
 + Derive the Abbo–Sloan constants $A_1 dots B_2$ from $theta_T$ (see `TODO.md`).
