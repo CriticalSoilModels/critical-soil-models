@@ -928,7 +928,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [`18aa83d`],
   [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [`18aa83d`],
   [09-30], [Bingham ported: `bingham_params_t` + pure functions + non-pure `bingham_update`; Newtonian fluid regime and start-of-increment switch kept; no tangent returned; $Delta t <= 0$ logged with stress unchanged; `esm_bingham` removed; UMAT wrapper deferred], [Direct, iteration-free update; logging kept out of the pure physics], [@sec-bingham-decisions], [`75d0433`],
-  [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [—],
+  [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [`0e7e5ad`, csm-tensors `1d18c36`],
 )
 
 == Bugs <sec-bug-log>
@@ -947,7 +947,7 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-27], [`correct_drift`], [$H$ omitted from the denominator; no fallback; no convergence check], [fixed], [`3efcf44`],
   [09-27], [`find_yield_intersection`], [No elastic-unloading check: unload–reload increments integrated as plastic (58% stress error)], [fixed], [`3efcf44`],
   [09-27], [`find_yield_intersection`], [Pegasus silently stopped after 50 iterations], [fixed], [`3efcf44`],
-  [09-27], [`umat_mcss` plane stress], [Stress integrated twice; bypasses the CMNAME integrator], [moot (plane stress removed 10-01)], [—],
+  [09-27], [`umat_mcss` plane stress], [Stress integrated twice; bypasses the CMNAME integrator], [moot (plane stress removed 10-01)], [`0e7e5ad`],
   [09-27], [`umat_mcss`, `umat_linear`], [Voigt order hard-coded to Anura3D: σ13/σ23 swapped for Abaqus 3D (UMAT test: 25 kPa stress error when reintroduced)], [fixed], [`7dbb010`],
   [09-30], [`umat_mcss`, `umat_linear`], [`to_internal(STRESS(1:NTENS), ...)` with NTENS = 4 or 3 passed a short array to a 6-component dummy: out-of-bounds read in 2D], [fixed (call removed)], [`7dbb010`],
   [09-30], [MCSR, NorSand, Bingham UMATs], [Voigt order not set to Abaqus (MCSR's Anura3D reorder is commented out; NorSand/Bingham unverified). Not reachable from `UMAT`], [open (on porting)], [—],
