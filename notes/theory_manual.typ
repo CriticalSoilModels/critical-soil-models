@@ -622,7 +622,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Cutting plane: negative $Delta lambda$ continues, accumulates damage, and is logged (stdlib logger); not `error stop`], [Later iterations may reverse the overshoot; study before deciding. Signed-increment alternative open], [@sec-cp-negative], [`6166137`],
   [09-30], [Cutting plane converges on absolute `ftol` (departs paper's relative $"TOL" |phi^((0))|$)], [Same meaning as the Euler integrator and `PROPS(11)`], [@sec-cutting-plane], [`6166137`],
   [09-30], [Cutting plane: denominator $<= 0$ and `max_return_iters` exceeded end with `error stop`], [Consistent with the Euler integrator's failure handling], [@sec-cutting-plane], [`6166137`],
-  [09-30], [Single public module `critical_soil_models` (`use critical_soil_models`); `private` by default, re-exports kinds, base type, integrators and each model's type/constructor/state helpers], [One import for users, as in fortplot; internal modules stay hidden], [—], [this commit],
+  [09-30], [Single public module `critical_soil_models` (`use critical_soil_models`); `private` by default, re-exports kinds, base type, integrators and each model's type/constructor/state helpers], [One import for users, as in fortplot; internal modules stay hidden], [—], [`44f615e`],
 )
 
 == Bugs <sec-bug-log>
