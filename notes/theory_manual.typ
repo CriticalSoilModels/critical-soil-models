@@ -927,7 +927,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [GPU design principles recorded: physics in pure procedures on plain-data params/state; integrators are free procedures with method and `iparams` passed in; class layer thin and shallow; a model need not use it], [Keep the GPU path (flat integrators + pure functions) open; principles existed in `ARCHITECTURE.md` but were not in the manual], [@ch-principles], [`18aa83d`],
   [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [`18aa83d`],
   [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [`18aa83d`],
-  [09-30], [Bingham ported: `bingham_params_t` + pure functions + non-pure `bingham_update`; Newtonian fluid regime and start-of-increment switch kept; no tangent returned; $Delta t <= 0$ logged with stress unchanged; `esm_bingham` removed; UMAT wrapper deferred], [Direct, iteration-free update; logging kept out of the pure physics], [@sec-bingham-decisions], [this commit],
+  [09-30], [Bingham ported: `bingham_params_t` + pure functions + non-pure `bingham_update`; Newtonian fluid regime and start-of-increment switch kept; no tangent returned; $Delta t <= 0$ logged with stress unchanged; `esm_bingham` removed; UMAT wrapper deferred], [Direct, iteration-free update; logging kept out of the pure physics], [@sec-bingham-decisions], [`75d0433`],
 )
 
 == Bugs <sec-bug-log>
@@ -965,8 +965,8 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-30], [MCSR core], [$F$ uses $eta_y$ frozen at the start-of-increment Lode angle; gradient includes $partial M \/ partial theta$ (function and gradient inconsistent)], [open], [—],
   [09-30], [MCSR core], [$eta_y$ first initialised from the Lode angle of the strain increment, not the stress], [open], [—],
   [09-30], [MCSR `Get_I_coeff`], [Inertial number not dimensionless ($G_s$ in place of a density; $D_"part"$ in mm); noted in the code's TODO], [open], [—],
-  [09-30], [Bingham UMAT], [$Delta t = 0$ divides by zero in the strain rate], [fixed (logged, stress unchanged)], [this commit],
-  [09-30], [Bingham UMAT], [`DDSDDE` not set in the fluid regime], [moot (no tangent returned; UMAT deferred)], [this commit],
+  [09-30], [Bingham UMAT], [$Delta t = 0$ divides by zero in the strain rate], [fixed (logged, stress unchanged)], [`75d0433`],
+  [09-30], [Bingham UMAT], [`DDSDDE` not set in the fluid regime], [moot (no tangent returned; UMAT deferred)], [`75d0433`],
   [09-30], [Bingham UMAT], [Plane stress (`ntens = 3`) leaves the regime-switch variable uninitialised], [fixed (explicit stop)], [`7b9e168`],
   [09-30], [Bingham UMAT], [Fluid regime drops $tau_y$ (Newtonian, not Bingham) — to check against a reference], [kept by decision (deferred)], [—],
 )
