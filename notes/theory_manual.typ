@@ -714,6 +714,90 @@ Also logged in @sec-bug-log.
   formulation (Olzak & Perzyna or Wang) is intended.
 + Decisions 1–4 above.
 
+= Bingham viscoplastic fluid: port #proposed <ch-bingham>
+
+Status (2026-09-30): proposed, not started. Legacy code: #code("src/models/bingham/umat_bingham.f90") (abbreviated
+`bingham:` below), taken from Anura3D; compiled but not reachable from `UMAT`. *No source paper is
+referenced in the code; the equations below are read from it.*
+
+== Legacy model as implemented <sec-bingham-legacy>
+
+Two entry points: `esm_bingham` (lines 8–76), the Anura3D external-soil-model interface, which unpacks
+Anura3D's `additionalvar` (porosity, pore pressures, saturation, time, $Delta t$ = `additionalvar(9)`) and calls an
+internal `umat` (lines 78–230). `PROPS`: $E$, $nu$, yield stress $tau_y$, viscosity $mu$, liquid bulk modulus $K_l$,
+cavitation pressure $p_"cav"$. No state variables are used. Compression negative.
+
+*Regime switch* (lines 125–145), on the *start-of-increment* stress:
+$ sqrt(1/3 [(sigma_11 - sigma_22)^2 + (sigma_11 - sigma_33)^2 + (sigma_22 - sigma_33)^2] + 2 (tau_12^2 + tau_13^2 + tau_23^2)) &= sqrt(2 J_2) <= sqrt(2) tau_y \
+  <==> quad sqrt(J_2) &<= tau_y , $
+i.e. a von Mises condition with yield stress $tau_y$ in shear.
+
+*Solid regime* (lines 146–180): linear isotropic elasticity from $E, nu$, $bold(sigma) arrow.l bold(sigma) + bold(D)^e Delta bold(epsilon)$, `DDSDDE` $= bold(D)^e$.
+
+*Fluid regime* (lines 181–229): no plastic return; the stress is *replaced* by a Newtonian fluid stress
+built from the strain rate $dot(bold(epsilon)) = Delta bold(epsilon) \/ Delta t$ (line 186):
+$ p_l arrow.l p + K_l Delta epsilon_v, quad
+  sigma_(i i) = p_l + 2 mu thin dot(e)_(i i), quad
+  sigma_(i j) = mu thin dot(gamma)_(i j) quad (i != j), $
+where $p = tr(bold(sigma))\/3$ of the start-of-increment stress and $dot(bold(e))$ the deviatoric strain rate (engineering shear). If
+the liquid pressure reaches the cavitation pressure, $p_l >= p_"cav"$ (lines 197, 206, 220), the stress is set to
+the hydrostatic state $p_"cav"$ with zero shear.
+
+*Voigt order.* Every shear component is treated identically (elastic $G$, viscous $mu$, and the sum of
+squares in the switch), so the model is independent of the 13/23 slot order.
+
+== Fit with the architecture
+
+Only the solid regime maps onto `csm_model_t` (it is the linear elastic model). The fluid regime has no
+yield-surface return: no $bold(n)$, $bold(m)$ or $H$ drive it, and it needs $Delta t$. Neither generic integrator can
+produce it. The same gap as MCSR decision 1 (@sec-mcsr-decisions): the base type has no route for a
+stress update that depends on time or is not a plastic return.
+
+== Decisions <sec-bingham-decisions>
+
++ *How Bingham enters the architecture.* Options:
+  - _A. Standalone._ A pure `bingham_update(params, sig, deps, dt)` outside `csm_model_t`, called directly
+    by its UMAT wrapper and exported by `critical_soil_models`. Simplest; Bingham does not get the
+    generic integrators or FD checks (it needs neither).
+  - _B. A stress-update hook on the base type._ Add a type-bound `update_stress(sig, deps, dt, method,
+    iparams)` whose default calls `integrate_stress`; every UMAT wrapper calls it. Bingham overrides it
+    with the regime switch; MCSR overrides it to run its rate update (@sec-mcsr-decisions, decision 1)
+    and then the generic integrator. One mechanism resolves both ports; the cost is that Bingham must
+    still provide the deferred procedures (its von Mises $F$ is real, but the flow rule and $H$ would be
+    unused).
+  _Leaning:_ B if MCSR goes the hook route, otherwise A.
++ *Bingham or Newtonian in the fluid regime.* A Bingham fluid carries the yield stress while flowing,
+  $tau = tau_y + mu dot(gamma)$; the code drops $tau_y$ once the switch trips, so the flowing material is Newtonian.
+  Port as-is or add the $tau_y$ term? Needs a reference (Anura3D documentation or the source paper).
++ *Regime switch on the start-of-increment stress.* An elastic step that crosses $tau_y$ is not corrected,
+  and the switch only takes effect from the next increment. Keep (matches Anura3D) or check the trial stress?
++ *File layout.* New `bingham_types.f90`, `bingham_functions.f90` (pure), model and UMAT wrapper; `BINGHAM`
+  added to the `UMAT` dispatch; the Anura3D `esm_bingham` interface moves to `legacy/bingham/` (Anura3D
+  users call the standard UMAT with their own Voigt order, which Bingham does not depend on).
+
+== Defects found in the legacy code
+
+Also logged in @sec-bug-log.
+- $Delta t = 0$ divides by zero in the strain rate (line 186); MCSR guards this, Bingham does not.
+- `DDSDDE` is not set in the fluid regime (left stale from the caller).
+- `ntens = 3` (plane stress) leaves the switch variable `shearstress` uninitialised (lines 125–143).
+- Lines 213–214 assign `sigma` and are immediately overwritten by lines 216–218 (dead code).
+- The volumetric stiffness changes between regimes: $K = E \/ (3(1 - 2 nu))$ when solid, $K_l$ when fluid.
+- Mixed-kind literals (`sqrt(2.0)`, `3.0`, `1.0d0`) in `real(wp)` arithmetic.
+
+== Test plan
+
+- Solid regime equals the linear elastic model.
+- Fluid regime: simple shear at constant rate gives $tau_12 = mu dot(gamma)$ (plus $tau_y$ if decision 2 adds it), and
+  isotropic compression gives $Delta p = K_l Delta epsilon_v$; cavitation cap.
+- Regime switch at $sqrt(J_2) = tau_y$; $Delta t = 0$ handled.
+- Through `UMAT` and the public module.
+
+== Open questions
+
++ Decision 1 is tied to MCSR decision 1; decide them together.
++ A reference for the model (Anura3D documentation or paper) for decision 2.
+
 = Decision and bug log <ch-log>
 
 A running record: every design decision and every bug found gets a row, added in the commit that makes
@@ -749,6 +833,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Single public module `critical_soil_models` (`use critical_soil_models`); `private` by default, re-exports kinds, base type, integrators and each model's type/constructor/state helpers], [One import for users, as in fortplot; internal modules stay hidden], [—], [`44f615e`],
   [09-30], [Abaqus Voigt order $[11, 22, 33, 12, 13, 23]$ for all models *and* the UMAT interface; wrappers no longer reorder; `to_internal`/`from_internal`/`reorder_stiffness`/`ANURA3D_ORDER` exported for other solvers (departure 6)], [One convention everywhere; conversion is the caller's choice], [@sec-conventions], [`7dbb010`],
   [09-30], [MCSR port proposed: operator split for rate effects, consistent Lode-dependent $F$, accumulated $epsilon_q^p$, generic integrators; decisions open], [Rate dependence does not fit `csm_model_t` as is], [@ch-mcsr], [—],
+  [09-30], [Bingham port proposed: standalone update or a base-type stress-update hook (shared with MCSR); decisions open], [Fluid regime is not a plastic return and needs $Delta t$], [@ch-bingham], [—],
 )
 
 == Bugs <sec-bug-log>
@@ -786,6 +871,10 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-30], [MCSR core], [$F$ uses $eta_y$ frozen at the start-of-increment Lode angle; gradient includes $partial M \/ partial theta$ (function and gradient inconsistent)], [open], [—],
   [09-30], [MCSR core], [$eta_y$ first initialised from the Lode angle of the strain increment, not the stress], [open], [—],
   [09-30], [MCSR `Get_I_coeff`], [Inertial number not dimensionless ($G_s$ in place of a density; $D_"part"$ in mm); noted in the code's TODO], [open], [—],
+  [09-30], [Bingham UMAT], [$Delta t = 0$ divides by zero in the strain rate], [open], [—],
+  [09-30], [Bingham UMAT], [`DDSDDE` not set in the fluid regime], [open], [—],
+  [09-30], [Bingham UMAT], [Plane stress (`ntens = 3`) leaves the regime-switch variable uninitialised], [open], [—],
+  [09-30], [Bingham UMAT], [Fluid regime drops $tau_y$ (Newtonian, not Bingham) — to check against a reference], [open], [—],
 )
 
 = Open items
