@@ -758,12 +758,12 @@ Also logged in @sec-bug-log.
   formulation (Olzak & Perzyna or Wang) is intended.
 + Decisions 1–4 above.
 
-= Bingham viscoplastic fluid: port #proposed <ch-bingham>
+= Bingham viscoplastic fluid #tested <ch-bingham>
 
-Status (2026-09-30): code cleaned up (@sec-bingham-cleanup), port proposed. Taken from Anura3D. Line numbers
-in this chapter refer to the pre-cleanup copy #code("legacy/bingham/umat_bingham_legacy.f90"); the cleaned code is
-#code("src/models/bingham/umat_bingham.f90"), compiled but not reachable from `UMAT`. *No source paper is referenced
-in the code; the equations below are read from it.*
+Status (2026-09-30): ported (@sec-bingham-impl) as a direct stress update on plain data, outside the class
+layer; no UMAT wrapper yet (deferred). Taken from Anura3D. Line numbers in @sec-bingham-legacy and in the
+defect list refer to the legacy copy #code("legacy/bingham/umat_bingham_legacy.f90"). *No source paper is
+referenced in the code; the equations are read from it.*
 
 == Legacy model as implemented <sec-bingham-legacy>
 
@@ -793,7 +793,8 @@ squares in the switch), so the model is independent of the 13/23 slot order.
 
 == Cleanup (2026-09-30) <sec-bingham-cleanup>
 
-Before porting, the existing code was tidied in place without changing what it computes. The original
+Before porting, the existing code was tidied in place without changing what it computes (commit `7b9e168`;
+that intermediate file was then replaced by the port, @sec-bingham-impl). The original
 is kept in #code("legacy/bingham/umat_bingham_legacy.f90") (not compiled).
 - The hand-expanded $sqrt(2 J_2)$ for 3D and 2D, the $E, nu -> G$ conversion, the component-by-component
   stiffness and stress increment, and the deviatoric strain rate are replaced by csm-tensors helpers
@@ -821,41 +822,70 @@ the single-element tests) has so far assumed every model is a `csm_model_t` driv
 
 == Decisions <sec-bingham-decisions>
 
-+ *How Bingham enters the architecture.* _Proposed (2026-09-30):_ under @ch-principles, a pure update on plain
-  data, outside the class layer: `bingham_params_t` and a pure `bingham_update(params, sig, deps, dt, ...)`
-  in `bingham_functions.f90`, called directly by the UMAT wrapper and exported by `critical_soil_models`.
-  Bingham does not extend `csm_model_t` (it has no flow rule or $H$ to provide) and does not use the
-  generic integrators. _Rejected:_ a stress-update hook on the base type or a root type above it (@ch-principles).
-+ *Bingham or Newtonian in the fluid regime.* A Bingham fluid carries the yield stress while flowing,
-  $tau = tau_y + mu dot(gamma)$; the code drops $tau_y$ once the switch trips, so the flowing material is Newtonian.
-  Port as-is or add the $tau_y$ term? Needs a reference (Anura3D documentation or the source paper).
-+ *Regime switch on the start-of-increment stress.* An elastic step that crosses $tau_y$ is not corrected,
-  and the switch only takes effect from the next increment. Keep (matches Anura3D) or check the trial stress?
-+ *File layout.* New `bingham_types.f90`, `bingham_functions.f90` (pure), model and UMAT wrapper; `BINGHAM`
-  added to the `UMAT` dispatch; the Anura3D `esm_bingham` interface moves to `legacy/bingham/` (Anura3D
-  users call the standard UMAT with their own Voigt order, which Bingham does not depend on).
+Decided 2026-09-30.
++ *How Bingham enters the architecture:* a direct stress update on plain data, outside the class layer
+  (@ch-principles). Bingham does not extend `csm_model_t` (it has no flow rule or $H$) and does not use the
+  generic integrators. _Rejected:_ a stress-update hook on the base type, or a root type above it.
++ *Newtonian fluid regime, as in the legacy code.* A Bingham fluid would carry the yield stress while
+  flowing, $tau = tau_y + mu dot(gamma)$; the legacy code (and the port) drops $tau_y$ once the switch trips. Kept
+  for now; revisit with a reference.
++ *Regime switch on the start-of-increment stress, as in the legacy code.* An elastic step that crosses
+  $tau_y$ is not corrected; the switch takes effect from the next increment. _Note:_ checking the trial
+  stress instead is a possible later change (`TODO.md`).
++ *No tangent stiffness.* `bingham_update` returns only the stress. Nothing iterates on Bingham: it is
+  called directly, not run through a Newton loop (e.g. element-driver), and the flowing material has no
+  meaningful elastic tangent. A UMAT wrapper will need one (`DDSDDE`); that is decided with the wrapper.
++ *$Delta t <= 0$ in the fluid regime:* logged through the stdlib logger, and the stress is returned
+  *unchanged*. The fluid stress is rebuilt from the strain rate $Delta bold(epsilon) \/ Delta t$, so with no elapsed time
+  nothing can change; setting the rate to zero instead would *replace* the shear stress by zero. A
+  GPU-compatible status system replaces the logger when the GPU path is built.
++ *`esm_bingham` (Anura3D interface) removed* as bloat. Anura3D can call the UMAT wrapper once it exists.
++ *UMAT wrapper deferred* (`TODO.md`): it obscures the model, and Bingham is usable directly. When added it
+  needs the 2D inflate/deflate, `DDSDDE`, and `BINGHAM` in the `UMAT` dispatch.
+
+== Implementation <sec-bingham-impl>
+
+#code("src/models/bingham/bingham_types.f90"): plain-data `bingham_params_t` ($E$, $nu$, $tau_y$, $mu$, $K_l$, $p_"cav"$); no state.
+#code("src/models/bingham/bingham_functions.f90"), on 6 components in Abaqus order:
+- `bingham_from_props` (line 32), pure: `PROPS` in the legacy order.
+- `bingham_is_solid` (line 72), pure: $sqrt(J_2) <= tau_y$ on the start-of-increment stress.
+- `bingham_solid_stress` (line 81), pure: $bold(sigma) + bold(D)^e Delta bold(epsilon)$.
+- `bingham_fluid_stress` (line 93), pure: liquid pressure, Newtonian deviatoric stress from a given strain
+  rate, cavitation cap (line 108).
+- `bingham_update` (line 45), *not* pure: the regime switch, the $Delta t <= 0$ check and its log message (line 62),
+  then the pure functions. Keeping the I/O here keeps the physics GPU-callable (@ch-principles).
+Exported by `critical_soil_models`: `bingham_params_t`, `bingham_from_props`, `bingham_update`.
 
 == Defects found in the legacy code
 
 Also logged in @sec-bug-log.
-- $Delta t = 0$ divides by zero in the strain rate (line 189); MCSR guards this, Bingham does not. _Kept by the cleanup._
-- `DDSDDE` is not set in the fluid regime (left stale from the caller). _Kept by the cleanup._
-- `ntens = 3` (plane stress) leaves the switch variable `shearstress` uninitialised (lines 128–146). _Cleanup: now stops with an explicit message._
-- Lines 216–217 assign `sigma` and are immediately overwritten by lines 219–221 (dead code). _Removed by the cleanup._
-- The volumetric stiffness changes between regimes: $K = E \/ (3(1 - 2 nu))$ when solid, $K_l$ when fluid.
-- Mixed-kind literals (`sqrt(2.0)`, `3.0`, `1.0d0`) in `real(wp)` arithmetic. _Removed by the cleanup._
+- $Delta t = 0$ divides by zero in the strain rate (line 189). _Port: logged, stress unchanged._
+- `DDSDDE` is not set in the fluid regime (left stale from the caller). _Port: no tangent is returned (decision 4)._
+- `ntens = 3` (plane stress) leaves the switch variable `shearstress` uninitialised (lines 128–146). _Port: 2D is the
+  future UMAT wrapper's job; the update works on 6 components._
+- Lines 216–217 assign `sigma` and are immediately overwritten by lines 219–221 (dead code). _Removed._
+- The volumetric stiffness changes between regimes: $K = E \/ (3(1 - 2 nu))$ when solid, $K_l$ when fluid. _Model
+  property, kept._
+- Mixed-kind literals (`sqrt(2.0)`, `3.0`, `1.0d0`) in `real(wp)` arithmetic. _Removed._
 
-== Test plan
+== Verification
 
-- Solid regime equals the linear elastic model.
-- Fluid regime: simple shear at constant rate gives $tau_12 = mu dot(gamma)$ (plus $tau_y$ if decision 2 adds it), and
-  isotropic compression gives $Delta p = K_l Delta epsilon_v$; cavitation cap.
-- Regime switch at $sqrt(J_2) = tau_y$; $Delta t = 0$ handled.
-- Through `UMAT` and the public module.
+#code("test/test_bingham_suite.f90"), expected values computed independently from the equations of
+@sec-bingham-legacy; the solid, fluid and cavitation values are the ones that pinned the legacy code before
+its cleanup (@sec-bingham-cleanup).
+- Solid regime: linear elastic step.
+- Fluid regime: Newtonian stress from the strain rate.
+- Cavitation: start above $p_"cav"$; liquid pressure passing $p_"cav"$.
+- $Delta t = 0$ in the fluid regime: stress unchanged (and logged).
+- Regime switch: $sqrt(J_2) = tau_y$ is solid, $1.001 tau_y$ is fluid.
+- Public API: simple shear in the fluid regime, $tau_12 = mu dot(gamma)$, through `critical_soil_models` only.
+The 2D (`ntens = 4`) cases of the cleanup tests return with the UMAT wrapper.
 
-== Open questions
+== Deferred
 
-+ A reference for the model (Anura3D documentation or paper) for decision 2.
++ UMAT wrapper (2D, `DDSDDE`, `UMAT` dispatch).
++ Regime switch on the trial stress.
++ $tau_y$ in the fluid regime (true Bingham), with a reference.
 
 = Decision and bug log <ch-log>
 
@@ -897,6 +927,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [GPU design principles recorded: physics in pure procedures on plain-data params/state; integrators are free procedures with method and `iparams` passed in; class layer thin and shallow; a model need not use it], [Keep the GPU path (flat integrators + pure functions) open; principles existed in `ARCHITECTURE.md` but were not in the manual], [@ch-principles], [`18aa83d`],
   [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [`18aa83d`],
   [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [`18aa83d`],
+  [09-30], [Bingham ported: `bingham_params_t` + pure functions + non-pure `bingham_update`; Newtonian fluid regime and start-of-increment switch kept; no tangent returned; $Delta t <= 0$ logged with stress unchanged; `esm_bingham` removed; UMAT wrapper deferred], [Direct, iteration-free update; logging kept out of the pure physics], [@sec-bingham-decisions], [this commit],
 )
 
 == Bugs <sec-bug-log>
@@ -934,10 +965,10 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-30], [MCSR core], [$F$ uses $eta_y$ frozen at the start-of-increment Lode angle; gradient includes $partial M \/ partial theta$ (function and gradient inconsistent)], [open], [—],
   [09-30], [MCSR core], [$eta_y$ first initialised from the Lode angle of the strain increment, not the stress], [open], [—],
   [09-30], [MCSR `Get_I_coeff`], [Inertial number not dimensionless ($G_s$ in place of a density; $D_"part"$ in mm); noted in the code's TODO], [open], [—],
-  [09-30], [Bingham UMAT], [$Delta t = 0$ divides by zero in the strain rate], [open], [—],
-  [09-30], [Bingham UMAT], [`DDSDDE` not set in the fluid regime], [open], [—],
+  [09-30], [Bingham UMAT], [$Delta t = 0$ divides by zero in the strain rate], [fixed (logged, stress unchanged)], [this commit],
+  [09-30], [Bingham UMAT], [`DDSDDE` not set in the fluid regime], [moot (no tangent returned; UMAT deferred)], [this commit],
   [09-30], [Bingham UMAT], [Plane stress (`ntens = 3`) leaves the regime-switch variable uninitialised], [fixed (explicit stop)], [`7b9e168`],
-  [09-30], [Bingham UMAT], [Fluid regime drops $tau_y$ (Newtonian, not Bingham) — to check against a reference], [open], [—],
+  [09-30], [Bingham UMAT], [Fluid regime drops $tau_y$ (Newtonian, not Bingham) — to check against a reference], [kept by decision (deferred)], [—],
 )
 
 = Open items

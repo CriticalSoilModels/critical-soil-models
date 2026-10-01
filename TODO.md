@@ -102,6 +102,20 @@ Test: K and ∂K/∂θ continuous at |θ| = θ_T for several θ_T, and the defau
 
 ---
 
+## Bingham — deferred items
+
+The model is ported as a direct update (`src/models/bingham/`, `bingham_update`); see
+`notes/theory_manual.typ`, Bingham chapter.
+- **UMAT wrapper (later).** Deliberately not written yet: the UMAT obscures the model, and Bingham is
+  usable directly. When added it needs the 2D (`ntens = 4`) inflate/deflate, a `DDSDDE` choice for the
+  fluid regime, and `BINGHAM` in the `UMAT` dispatch; restore the 2D cases of the old cleanup tests.
+- **Regime switch on the trial stress.** The switch tests the start-of-increment stress (as in the legacy
+  code), so an elastic step that crosses tau_y is not corrected until the next increment.
+- **tau_y in the fluid regime.** The fluid regime is Newtonian; a true Bingham fluid has
+  tau = tau_y + mu*gammadot. Needs a reference.
+
+---
+
 ## Longer term
 
 - Pull NorSand into the new architecture (currently legacy only)

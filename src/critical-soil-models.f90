@@ -42,6 +42,10 @@ module critical_soil_models
    use mod_mcss_model,           only: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
    use mod_mcss_types,           only: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
 
+   ! Bingham viscoplastic fluid: a direct stress update on plain data (no class layer)
+   use mod_bingham_types,        only: bingham_params_t
+   use mod_bingham_functions,    only: bingham_from_props, bingham_update
+
    implicit none
    private
 
@@ -67,6 +71,9 @@ module critical_soil_models
    ! MCSS
    public :: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
    public :: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
+
+   ! Bingham
+   public :: bingham_params_t, bingham_from_props, bingham_update
 
    ! Utilities
    public :: print_banner

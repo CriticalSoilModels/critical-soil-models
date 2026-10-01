@@ -6,7 +6,8 @@ module mod_test_public_api_suite
                                    mcss_save_state, linear_elastic_model_t, le_from_props, &
                                    integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                    integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
-                                   to_internal, from_internal, ANURA3D_ORDER
+                                   to_internal, from_internal, ANURA3D_ORDER, &
+                                   bingham_params_t, bingham_from_props, bingham_update
    use ieee_arithmetic, only: ieee_is_finite
    use testdrive,       only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -28,7 +29,8 @@ contains
          new_unittest("MCSS via PROPS/STATEV, Euler",         test_mcss_euler),         &
          new_unittest("MCSS via PROPS/STATEV, cutting plane", test_mcss_cutting_plane), &
          new_unittest("linear elastic via le_from_props",     test_linear_elastic),     &
-         new_unittest("Voigt reorder: Anura3D round trip",    test_voigt_reorder)       &
+         new_unittest("Voigt reorder: Anura3D round trip",    test_voigt_reorder),      &
+         new_unittest("Bingham via bingham_update",           test_bingham)             &
       ]
    end subroutine collect_public_api_suite
 
@@ -106,5 +108,20 @@ contains
       call check(error, all(from_internal(sig, ANURA3D_ORDER) == SIG_ANURA), .true., &
                  more="from_internal: round trip")
    end subroutine test_voigt_reorder
+
+   subroutine test_bingham(error)
+      !! Simple shear in the fluid regime: tau_12 = mu * gammadot.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(bingham_params_t) :: params
+      real(wp) :: sig(6)
+
+      ! E, nu, tau_y, mu, K_l, p_cav
+      params = bingham_from_props([10000.0_wp, 0.3_wp, 20.0_wp, 5.0_wp, 2.0e6_wp, 0.0_wp])
+      sig    = [-100.0_wp, -100.0_wp, -100.0_wp, 50.0_wp, 0.0_wp, 0.0_wp]
+      call bingham_update(params, sig, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-3_wp, 0.0_wp, 0.0_wp], 0.01_wp)
+      call check(error, abs(sig(4) - 5.0_wp * 1.0e-3_wp / 0.01_wp) < 1.0e-12_wp, .true., &
+                 more="Bingham: tau_12 /= mu * gammadot")
+   end subroutine test_bingham
 
 end module mod_test_public_api_suite

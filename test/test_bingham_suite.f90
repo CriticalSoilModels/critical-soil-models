@@ -1,12 +1,13 @@
-! Bingham model behaviour, pinned before the cleanup of umat_bingham.f90 and
-! re-run after it. Expected values come from the equations in
-! notes/theory_manual.typ (Bingham chapter, "Legacy model as implemented"),
-! computed independently here.
+! Bingham stress update (bingham_update on plain data). Expected values come
+! from the equations in notes/theory_manual.typ (Bingham chapter), computed
+! independently here. The same values pinned the legacy UMAT before its
+! cleanup and removal (legacy/bingham/umat_bingham_legacy.f90).
 
 module mod_test_bingham_suite
-   use mod_csm_kinds, only: wp
-   use mod_bingham,   only: bingham_umat => umat_bingham
-   use testdrive,     only: new_unittest, unittest_type, error_type, check
+   use mod_csm_kinds,         only: wp
+   use mod_bingham_types,     only: bingham_params_t
+   use mod_bingham_functions, only: bingham_from_props, bingham_update, bingham_is_solid
+   use testdrive,             only: new_unittest, unittest_type, error_type, check
    implicit none
    private
    public :: collect_bingham_suite
@@ -32,41 +33,18 @@ contains
    subroutine collect_bingham_suite(testsuite)
       type(unittest_type), allocatable, intent(out) :: testsuite(:)
       testsuite = [ &
-         new_unittest("solid 3D: linear elastic step and DDSDDE", test_solid_3d), &
-         new_unittest("solid 2D (ntens = 4)",                     test_solid_2d), &
-         new_unittest("fluid 3D: Newtonian stress from strain rate", test_fluid_3d), &
-         new_unittest("fluid 2D (ntens = 4)",                     test_fluid_2d), &
-         new_unittest("fluid: cavitation cap",                    test_cavitation) &
+         new_unittest("solid: linear elastic step",                      test_solid),            &
+         new_unittest("fluid: Newtonian stress from strain rate",        test_fluid),            &
+         new_unittest("fluid: cavitation, start above p_cav",            test_cavitation_start), &
+         new_unittest("fluid: cavitation, liquid pressure passes p_cav", test_cavitation_step),  &
+         new_unittest("fluid: dt = 0 leaves the stress unchanged",       test_fluid_dt_zero),    &
+         new_unittest("regime switch at sqrt(J2) = tau_y",               test_switch)            &
       ]
    end subroutine collect_bingham_suite
 
    ! ---------------------------------------------------------------------------
    ! Helpers
    ! ---------------------------------------------------------------------------
-
-   subroutine call_umat(stress, dstran, ddsdde)
-      !! Call the Bingham UMAT with dummy values for the arguments it ignores.
-      real(wp), intent(inout) :: stress(:), dstran(:), ddsdde(:,:)
-
-      real(wp) :: statev(1), props(6), sse, spd, scd, rpl, drpldt, temp, dtemp, pnewdt, celent
-      real(wp), allocatable :: ddsddt(:), drplde(:), stran(:)
-      real(wp) :: time(2), predef(1), dpred(1), coords(3), drot(3,3), dfgrd0(3,3), dfgrd1(3,3)
-      character(len=80) :: cmname
-      integer :: ntens
-
-      ntens = size(stress)
-      allocate(ddsddt(ntens), drplde(ntens), stran(ntens))
-      statev = 0.0_wp; props = MAT_PROPS; sse = 0.0_wp; spd = 0.0_wp; scd = 0.0_wp; rpl = 0.0_wp
-      drpldt = 0.0_wp; temp = 0.0_wp; dtemp = 0.0_wp; pnewdt = 1.0_wp; celent = 1.0_wp
-      ddsddt = 0.0_wp; drplde = 0.0_wp; stran = 0.0_wp; time = 0.0_wp; predef = 0.0_wp
-      dpred = 0.0_wp; coords = 0.0_wp; drot = 0.0_wp; dfgrd0 = 0.0_wp; dfgrd1 = 0.0_wp
-      cmname = "BINGHAM"
-
-      call bingham_umat(stress, statev, ddsdde, sse, spd, scd, rpl, ddsddt, drplde, drpldt, &
-                        stran, dstran, time, DTIME, temp, dtemp, predef, dpred, cmname,    &
-                        3, ntens - 3, ntens, 1, props, 6, coords, drot, pnewdt, celent,  &
-                        dfgrd0, dfgrd1, 1, 1, 1, 1, 1, 1)
-   end subroutine call_umat
 
    pure function elastic_d() result(d)
       !! d1 = 2G(1-nu)/(1-2nu), d2 = 2G nu/(1-2nu), G = E/(2(1+nu))
@@ -83,16 +61,15 @@ contains
       end do
    end function elastic_d
 
-   pure function fluid_stress(sig0, deps, n) result(sig)
+   pure function fluid_stress(sig0, deps, dt) result(sig)
       !! p_l = p0 + K_l*deps_v;  sig_ii = p_l + 2 mu edot_ii;  sig_ij = mu gammadot_ij
-      real(wp), intent(in) :: sig0(:), deps(:)
-      integer,  intent(in) :: n
-      real(wp) :: sig(n), rate(n), p_l, rate_v
+      real(wp), intent(in) :: sig0(6), deps(6), dt
+      real(wp) :: sig(6), rate(6), p_l, rate_v
       p_l    = sum(sig0(1:3)) / 3.0_wp + K_LIQ * sum(deps(1:3))
-      rate   = deps / DTIME
+      rate   = deps / dt
       rate_v = sum(rate(1:3))
       sig(1:3) = p_l + 2.0_wp * MU * (rate(1:3) - rate_v / 3.0_wp)
-      sig(4:n) = MU * rate(4:n)
+      sig(4:6) = MU * rate(4:6)
    end function fluid_stress
 
    subroutine check_close(error, actual, expected, label)
@@ -110,53 +87,72 @@ contains
    ! Tests
    ! ---------------------------------------------------------------------------
 
-   subroutine test_solid_3d(error)
+   subroutine test_solid(error)
       type(error_type), allocatable, intent(out) :: error
-      real(wp) :: stress(6), dstran(6), ddsdde(6,6), d(6,6)
-      stress = SIG_SOLID;  dstran = DEPS;  ddsdde = 0.0_wp;  d = elastic_d()
-      call call_umat(stress, dstran, ddsdde)
-      call check_close(error, stress, SIG_SOLID + matmul(d, DEPS), "solid 3D stress")
+      type(bingham_params_t) :: params
+      real(wp) :: sig(6)
+      params = bingham_from_props(MAT_PROPS)
+      sig    = SIG_SOLID
+      call bingham_update(params, sig, DEPS, DTIME)
+      call check_close(error, sig, SIG_SOLID + matmul(elastic_d(), DEPS), "solid")
+   end subroutine test_solid
+
+   subroutine test_fluid(error)
+      type(error_type), allocatable, intent(out) :: error
+      type(bingham_params_t) :: params
+      real(wp) :: sig(6)
+      params = bingham_from_props(MAT_PROPS)
+      sig    = SIG_FLUID
+      call bingham_update(params, sig, DEPS, DTIME)
+      call check_close(error, sig, fluid_stress(SIG_FLUID, DEPS, DTIME), "fluid")
+   end subroutine test_fluid
+
+   subroutine test_cavitation_start(error)
+      !! Start already at p = +5 kPa >= p_cav = 0 (and sheared past tau_y).
+      type(error_type), allocatable, intent(out) :: error
+      type(bingham_params_t) :: params
+      real(wp) :: sig(6)
+      params = bingham_from_props(MAT_PROPS)
+      sig    = [5.0_wp, 5.0_wp, 5.0_wp, 50.0_wp, 0.0_wp, 0.0_wp]
+      call bingham_update(params, sig, DEPS, DTIME)
+      call check(error, all(sig == [P_CAV, P_CAV, P_CAV, 0.0_wp, 0.0_wp, 0.0_wp]), .true., &
+                 more="cavitation (start): stress should be hydrostatic p_cav")
+   end subroutine test_cavitation_start
+
+   subroutine test_cavitation_step(error)
+      !! p0 = -10 kPa plus an expansion K_l*deps_v = +20 kPa passes p_cav = 0.
+      type(error_type), allocatable, intent(out) :: error
+      type(bingham_params_t) :: params
+      real(wp) :: sig(6)
+      params = bingham_from_props(MAT_PROPS)
+      sig    = [-10.0_wp, -10.0_wp, -10.0_wp, 50.0_wp, 0.0_wp, 0.0_wp]
+      call bingham_update(params, sig, [1.0e-5_wp, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp], DTIME)
+      call check(error, all(sig == [P_CAV, P_CAV, P_CAV, 0.0_wp, 0.0_wp, 0.0_wp]), .true., &
+                 more="cavitation (step): stress should be hydrostatic p_cav")
+   end subroutine test_cavitation_step
+
+   subroutine test_fluid_dt_zero(error)
+      !! dt = 0 in the fluid regime: no time elapsed, so the stress is returned
+      !! unchanged (logged). In particular the shear stress is not wiped.
+      type(error_type), allocatable, intent(out) :: error
+      type(bingham_params_t) :: params
+      real(wp) :: sig(6)
+      params = bingham_from_props(MAT_PROPS)
+      sig    = SIG_FLUID
+      call bingham_update(params, sig, 0.0_wp * DEPS, 0.0_wp)
+      call check(error, all(sig == SIG_FLUID), .true., more="fluid dt = 0: stress should be unchanged")
+   end subroutine test_fluid_dt_zero
+
+   subroutine test_switch(error)
+      !! Pure shear tau_12: sqrt(J2) = |tau_12|. Exactly tau_y is solid; just above is fluid.
+      type(error_type), allocatable, intent(out) :: error
+      type(bingham_params_t) :: params
+      params = bingham_from_props(MAT_PROPS)
+      call check(error, bingham_is_solid(params, [-100.0_wp, -100.0_wp, -100.0_wp, TAU_Y, 0.0_wp, 0.0_wp]), &
+                 .true., more="switch: sqrt(J2) = tau_y should be solid")
       if (allocated(error)) return
-      call check_close(error, reshape(ddsdde, [36]), reshape(d, [36]), "solid 3D DDSDDE")
-   end subroutine test_solid_3d
-
-   subroutine test_solid_2d(error)
-      type(error_type), allocatable, intent(out) :: error
-      real(wp) :: stress(4), dstran(4), ddsdde(4,4), d(6,6)
-      stress = SIG_SOLID(1:4);  dstran = DEPS(1:4);  ddsdde = 0.0_wp;  d = elastic_d()
-      call call_umat(stress, dstran, ddsdde)
-      call check_close(error, stress, SIG_SOLID(1:4) + matmul(d(1:4,1:4), DEPS(1:4)), "solid 2D stress")
-      if (allocated(error)) return
-      call check_close(error, reshape(ddsdde, [16]), reshape(d(1:4,1:4), [16]), "solid 2D DDSDDE")
-   end subroutine test_solid_2d
-
-   subroutine test_fluid_3d(error)
-      type(error_type), allocatable, intent(out) :: error
-      real(wp) :: stress(6), dstran(6), ddsdde(6,6)
-      stress = SIG_FLUID;  dstran = DEPS;  ddsdde = 0.0_wp
-      call call_umat(stress, dstran, ddsdde)
-      call check_close(error, stress, fluid_stress(SIG_FLUID, DEPS, 6), "fluid 3D stress")
-   end subroutine test_fluid_3d
-
-   subroutine test_fluid_2d(error)
-      type(error_type), allocatable, intent(out) :: error
-      real(wp) :: stress(4), dstran(4), ddsdde(4,4)
-      stress = SIG_FLUID(1:4);  dstran = DEPS(1:4);  ddsdde = 0.0_wp
-      call call_umat(stress, dstran, ddsdde)
-      call check_close(error, stress, fluid_stress(SIG_FLUID(1:4), DEPS(1:4), 4), "fluid 2D stress")
-   end subroutine test_fluid_2d
-
-   subroutine test_cavitation(error)
-      !! p0 = -10 kPa plus an expansion K_l*deps_v = +20 kPa passes p_cav = 0:
-      !! the stress becomes hydrostatic p_cav with zero shear.
-      type(error_type), allocatable, intent(out) :: error
-      real(wp) :: stress(6), dstran(6), ddsdde(6,6)
-      stress = [-10.0_wp, -10.0_wp, -10.0_wp, 50.0_wp, 0.0_wp, 0.0_wp]
-      dstran = [1.0e-5_wp, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]
-      ddsdde = 0.0_wp
-      call call_umat(stress, dstran, ddsdde)
-      call check(error, all(stress(1:3) == P_CAV) .and. all(stress(4:6) == 0.0_wp), .true., &
-                 more="cavitation: stress should be hydrostatic p_cav")
-   end subroutine test_cavitation
+      call check(error, bingham_is_solid(params, [-100.0_wp, -100.0_wp, -100.0_wp, 1.001_wp*TAU_Y, 0.0_wp, 0.0_wp]), &
+                 .false., more="switch: sqrt(J2) > tau_y should be fluid")
+   end subroutine test_switch
 
 end module mod_test_bingham_suite
