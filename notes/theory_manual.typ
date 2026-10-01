@@ -19,6 +19,47 @@ library `../csm-tensors` (invariants, Voigt helpers and elastic conversions move
 #code("mcss_functions.f90") = #code("src/models/mohr_coulomb_ss/mcss_functions.f90");
 legacy code is in #code("legacy/mohr_coulomb_ss/") (#code("umat_mcss_legacy.f90"), #code("mcss_functions.f90")).
 
+= Design principles: GPU path <ch-principles>
+
+The library is built so the constitutive models can later run inside GPU kernels (OpenACC, OpenMP
+target, CUDA Fortran), where polymorphic dispatch, allocatables, I/O and `error stop` are unavailable
+or impractical. This shapes every layer. Recorded here 2026-09-30, from #code("ARCHITECTURE.md")
+("Model Development Workflow", "Layered Structure") and #code("future_considerations.md") §7.
+
+*Two calling paths from the same library.*
+- _Research / CPU:_ integrator (`integrate_stress`, `euler_substep`, `cutting_plane`, taking `class(csm_model_t)`)
+  → abstract type → concrete model → pure functions.
+- _HPC / GPU:_ a flat, per-model integrator → pure functions directly; no `class()`, no dynamic dispatch.
+  Not built yet: the plan is to write each integrator algorithm once and instantiate it per model
+  (e.g. INCLUDE templates), once the pure layer exists for at least two models.
+
+*Rules.*
++ *Physics lives in pure procedures* (`*_functions.f90`) that take plain-data `*_params_t` / `*_state_t`
+  and explicit arguments: no `class()`, no allocatables, no I/O, no `error stop`. They are the
+  `!$acc routine seq` candidates.
++ *`*_params_t` and `*_state_t` are plain data*: no allocatable components, no procedure pointers, no
+  type-bound procedures. They are shared by both paths (and are the structure-of-arrays building blocks
+  for MPM consumers).
++ *Integrators are free procedures, not methods.* The integration method and `integrator_params_t` are
+  passed in by the caller; they are never stored on a model.
++ *The class layer is a thin CPU convenience.* `csm_model_t` and its extensions wrap the pure functions
+  for the research path and the generic integrators. Keep it shallow: a model's needs are met in the
+  pure layer, not by adding levels to the type hierarchy.
++ *A model need not use the class layer.* A model that is not a yield-surface return (e.g. Bingham's fluid
+  regime, @ch-bingham) is a pure update on plain data, called directly by its UMAT wrapper.
+
+*CPU-only constructs in the current integrators* (acceptable on the research path; the flat GPU
+integrators must replace them):
+- `stdlib_logger` warnings in the cutting plane (@sec-cp-negative): I/O.
+- `error stop` on non-convergence (@sec-substep, @sec-drift, @sec-cutting-plane): a returned status is the GPU form,
+  which also fits returning `PNEWDT < 1` to the solver.
+- `snapshot`/`restore` through allocatable arrays: a flat integrator copies `state_t` instead.
+
+*Considered and rejected (2026-09-30):* a root abstract type above `csm_model_t` with a type-bound
+`update_stress(sig, deps, dt)` and the integrator choice stored on the model. It grows the class layer,
+moves integration into methods and puts non-plain data (an allocatable method string) on the model,
+against rules 3–4.
+
 = Conventions <sec-conventions>
 
 - *Voigt order*: Abaqus order $[11, 22, 33, 12, 13, 23]$ everywhere: inside every model and integrator *and*
@@ -663,7 +704,10 @@ own (@sec-integration). What does *not* map:
 
 == Decisions <sec-mcsr-decisions>
 
-+ *How rate dependence enters.* _Proposed:_ operator split. Add a type-bound procedure
++ *How rate dependence enters.* _Deferred (2026-09-30): revisit under @ch-principles; the type-bound
+  `update_rate` below adds a method to `csm_model_t`, against rule 4. The likely replacement is a pure
+  `mcsr_update_rate(params, state, sig, deps, dt)` called by the wrapper before `integrate_stress`._
+  _Original proposal:_ operator split. Add a type-bound procedure
   `update_rate(sig, deps, dt)` to `csm_model_t` with a no-op default (MCSS and linear elastic unchanged).
   The UMAT wrapper calls it before `integrate_stress`; MCSR computes $dot(bold(epsilon))$, the smoothing, $I$ and the
   crossing check there and updates $G$, $K$ and $D_min^*$ in its state. Integrators stay rate-free.
@@ -771,22 +815,17 @@ fluid 3D and 2D, cavitation cap); all five passed, then passed unchanged after t
 
 Only the solid regime maps onto `csm_model_t` (it is the linear elastic model). The fluid regime has no
 yield-surface return: no $bold(n)$, $bold(m)$ or $H$ drive it, and it needs $Delta t$. Neither generic integrator can
-produce it. The same gap as MCSR decision 1 (@sec-mcsr-decisions): the base type has no route for a
-stress update that depends on time or is not a plastic return.
+produce it. Under @ch-principles that is not a defect of Bingham: the pure-function layer can represent it
+directly. What Bingham exposes is that everything *above* that layer (the UMAT wrappers, the public API,
+the single-element tests) has so far assumed every model is a `csm_model_t` driven by `integrate_stress`.
 
 == Decisions <sec-bingham-decisions>
 
-+ *How Bingham enters the architecture.* Options:
-  - _A. Standalone._ A pure `bingham_update(params, sig, deps, dt)` outside `csm_model_t`, called directly
-    by its UMAT wrapper and exported by `critical_soil_models`. Simplest; Bingham does not get the
-    generic integrators or FD checks (it needs neither).
-  - _B. A stress-update hook on the base type._ Add a type-bound `update_stress(sig, deps, dt, method,
-    iparams)` whose default calls `integrate_stress`; every UMAT wrapper calls it. Bingham overrides it
-    with the regime switch; MCSR overrides it to run its rate update (@sec-mcsr-decisions, decision 1)
-    and then the generic integrator. One mechanism resolves both ports; the cost is that Bingham must
-    still provide the deferred procedures (its von Mises $F$ is real, but the flow rule and $H$ would be
-    unused).
-  _Leaning:_ B if MCSR goes the hook route, otherwise A.
++ *How Bingham enters the architecture.* _Proposed (2026-09-30):_ under @ch-principles, a pure update on plain
+  data, outside the class layer: `bingham_params_t` and a pure `bingham_update(params, sig, deps, dt, ...)`
+  in `bingham_functions.f90`, called directly by the UMAT wrapper and exported by `critical_soil_models`.
+  Bingham does not extend `csm_model_t` (it has no flow rule or $H$ to provide) and does not use the
+  generic integrators. _Rejected:_ a stress-update hook on the base type or a root type above it (@ch-principles).
 + *Bingham or Newtonian in the fluid regime.* A Bingham fluid carries the yield stress while flowing,
   $tau = tau_y + mu dot(gamma)$; the code drops $tau_y$ once the switch trips, so the flowing material is Newtonian.
   Port as-is or add the $tau_y$ term? Needs a reference (Anura3D documentation or the source paper).
@@ -816,7 +855,6 @@ Also logged in @sec-bug-log.
 
 == Open questions
 
-+ Decision 1 is tied to MCSR decision 1; decide them together.
 + A reference for the model (Anura3D documentation or paper) for decision 2.
 
 = Decision and bug log <ch-log>
@@ -856,6 +894,9 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [MCSR port proposed: operator split for rate effects, consistent Lode-dependent $F$, accumulated $epsilon_q^p$, generic integrators; decisions open], [Rate dependence does not fit `csm_model_t` as is], [@ch-mcsr], [—],
   [09-30], [Bingham port proposed: standalone update or a base-type stress-update hook (shared with MCSR); decisions open], [Fluid regime is not a plastic return and needs $Delta t$], [@ch-bingham], [—],
   [09-30], [Bingham code cleaned up in place (csm-tensors helpers, one 6-component path, private module); behaviour pinned by tests before and after; legacy copy kept], [Readable base for the port], [@sec-bingham-cleanup], [`7b9e168`],
+  [09-30], [GPU design principles recorded: physics in pure procedures on plain-data params/state; integrators are free procedures with method and `iparams` passed in; class layer thin and shallow; a model need not use it], [Keep the GPU path (flat integrators + pure functions) open; principles existed in `ARCHITECTURE.md` but were not in the manual], [@ch-principles], [this commit],
+  [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [this commit],
+  [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [this commit],
 )
 
 == Bugs <sec-bug-log>

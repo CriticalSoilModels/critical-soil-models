@@ -86,6 +86,19 @@ Record every design decision and every bug found (fixed, open, deferred, or lega
 the "Decision and bug log" chapter of `notes/theory_manual.typ`, in the same commit as the change.
 Software design docs (`ARCHITECTURE.md`, `CONVENTIONS.md`, `TODO.md`) stay in Markdown.
 
+### Design principles: GPU path (read before changing the architecture)
+
+Models must stay portable to GPU kernels. Full statement: `notes/theory_manual.typ`, chapter
+"Design principles: GPU path" (from `ARCHITECTURE.md` and `future_considerations.md` §7).
+- Physics lives in `pure` procedures (`*_functions.f90`) on plain-data `*_params_t` / `*_state_t`:
+  no `class()`, allocatables, I/O or `error stop` there.
+- `*_params_t` / `*_state_t`: no allocatable components, procedure pointers or type-bound procedures.
+- Integrators are free procedures; the method and `integrator_params_t` are passed in, never stored
+  on a model.
+- The class layer (`csm_model_t` and extensions) is a thin CPU convenience; keep it shallow. Meet a
+  model's needs in the pure layer, not with more type-hierarchy levels. A model need not use the class
+  layer at all (e.g. Bingham).
+
 ### Public API
 
 `src/critical-soil-models.f90` defines module `critical_soil_models`, the single module users import
