@@ -855,7 +855,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Abaqus Voigt order $[11, 22, 33, 12, 13, 23]$ for all models *and* the UMAT interface; wrappers no longer reorder; `to_internal`/`from_internal`/`reorder_stiffness`/`ANURA3D_ORDER` exported for other solvers (departure 6)], [One convention everywhere; conversion is the caller's choice], [@sec-conventions], [`7dbb010`],
   [09-30], [MCSR port proposed: operator split for rate effects, consistent Lode-dependent $F$, accumulated $epsilon_q^p$, generic integrators; decisions open], [Rate dependence does not fit `csm_model_t` as is], [@ch-mcsr], [—],
   [09-30], [Bingham port proposed: standalone update or a base-type stress-update hook (shared with MCSR); decisions open], [Fluid regime is not a plastic return and needs $Delta t$], [@ch-bingham], [—],
-  [09-30], [Bingham code cleaned up in place (csm-tensors helpers, one 6-component path, private module); behaviour pinned by tests before and after; legacy copy kept], [Readable base for the port], [@sec-bingham-cleanup], [this commit],
+  [09-30], [Bingham code cleaned up in place (csm-tensors helpers, one 6-component path, private module); behaviour pinned by tests before and after; legacy copy kept], [Readable base for the port], [@sec-bingham-cleanup], [`7b9e168`],
 )
 
 == Bugs <sec-bug-log>
@@ -895,7 +895,7 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-30], [MCSR `Get_I_coeff`], [Inertial number not dimensionless ($G_s$ in place of a density; $D_"part"$ in mm); noted in the code's TODO], [open], [—],
   [09-30], [Bingham UMAT], [$Delta t = 0$ divides by zero in the strain rate], [open], [—],
   [09-30], [Bingham UMAT], [`DDSDDE` not set in the fluid regime], [open], [—],
-  [09-30], [Bingham UMAT], [Plane stress (`ntens = 3`) leaves the regime-switch variable uninitialised], [fixed (explicit stop)], [this commit],
+  [09-30], [Bingham UMAT], [Plane stress (`ntens = 3`) leaves the regime-switch variable uninitialised], [fixed (explicit stop)], [`7b9e168`],
   [09-30], [Bingham UMAT], [Fluid regime drops $tau_y$ (Newtonian, not Bingham) — to check against a reference], [open], [—],
 )
 
