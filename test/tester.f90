@@ -13,6 +13,7 @@ program tester
     use mod_test_mcss_single_element_suite, only: collect_mcss_single_element_suite
     use mod_test_public_api_suite, only: collect_public_api_suite
     use mod_test_umat_suite, only: collect_umat_suite
+    use mod_test_bingham_suite, only: collect_bingham_suite
     implicit none
     integer :: stat, is
     
@@ -34,7 +35,8 @@ program tester
       new_testsuite("test_mcss_derivatives", collect_mcss_derivatives_suite), &
       new_testsuite("test_mcss_single_element", collect_mcss_single_element_suite), &
       new_testsuite("test_public_api", collect_public_api_suite), &
-      new_testsuite("test_umat", collect_umat_suite) &
+      new_testsuite("test_umat", collect_umat_suite), &
+      new_testsuite("test_bingham", collect_bingham_suite) &
       ]
     ! Make the output colorful
     call init_color_output(.True.)

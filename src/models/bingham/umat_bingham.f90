@@ -1,232 +1,155 @@
+! Bingham viscoplastic fluid (from Anura3D), cleaned up 2026-09-30.
+!
+! Below yield (sqrt(J2) <= tau_y on the start-of-increment stress) the material
+! is linear elastic. Above it the stress is replaced by a Newtonian fluid stress
+! built from the strain rate, with a liquid bulk modulus and a cavitation cap.
+! Equations, defects and the planned port: notes/theory_manual.typ, Bingham
+! chapter. The pre-cleanup code is kept in legacy/bingham/umat_bingham_legacy.f90.
+!
+! Behaviour is unchanged by the cleanup (test/test_bingham_suite.f90), except
+! that plane stress (ntens = 3), which read an uninitialised variable, now stops.
+! Known defects kept until the port: DDSDDE is not set in the fluid regime, and
+! dtime = 0 divides by zero.
+!
+! PROPS: 1 E [kPa], 2 nu [-], 3 tau_y [kPa], 4 mu [kPa s], 5 K_l [kPa], 6 p_cav [kPa]
+! No state variables. Compression negative. Every shear component is treated
+! identically, so the result does not depend on the 13/23 Voigt slot order.
+
 module mod_bingham
-   !! This module does this thingw
-   use mod_csm_kinds, only: wp
-   ! use mod_strain_invariants, only: calc_eps_vol
+   use mod_csm_kinds,         only: wp
+   use mod_stress_invariants, only: calc_p_inv, calc_J2_inv
+   use mod_strain_invariants, only: calc_eps_vol_inv, calc_dev_strain
+   use mod_voigt_utils,       only: calc_dev_stress
+   use mod_elastic_utils,     only: calc_stiffness_GK, calc_K_from_G_nu, calc_G_from_E_nu
+   use mod_voigt_conventions, only: inflate, deflate, deflate_stiffness, &
+                                    PROBLEM_3D, PROBLEM_PLANE_STRAIN
+   implicit none
+   private
+
+   public :: esm_bingham, umat_bingham
 
 contains
 
-   subroutine esm_bingham(npt,noel,idset,stress,eunloading,plasticmultiplier, &
-      dstran,nstatev,statev,naddvar,additionalvar,cmname,nprops,props,numberofphases,ntens)
+   ! ---------------------------------------------------------------------------
+   ! Anura3D external-soil-model interface: unpacks Anura3D's additional
+   ! variables and calls the UMAT-style routine below.
+   ! ---------------------------------------------------------------------------
+   subroutine esm_bingham(npt, noel, idset, stress, eunloading, plasticmultiplier, &
+                          dstran, nstatev, statev, naddvar, additionalvar, cmname,  &
+                          nprops, props, numberofphases, ntens)
+      integer,           intent(in)    :: npt, noel, idset, nstatev, naddvar, nprops, numberofphases, ntens
+      real(wp),          intent(inout) :: stress(ntens), dstran(ntens), statev(nstatev)
+      real(wp),          intent(inout) :: additionalvar(naddvar), props(nprops)
+      real(wp),          intent(out)   :: eunloading, plasticmultiplier
+      character(len=80), intent(in)    :: cmname
 
+      ! Standard UMAT arguments Bingham does not use
+      real(wp) :: ddsdde(ntens,ntens), ddsddt(ntens), drplde(ntens), stran(ntens)
+      real(wp) :: time(2), predef(1), dpred(1), coords(3), drot(3,3), dfgrd0(3,3), dfgrd1(3,3)
+      real(wp) :: sse, spd, scd, rpl, drpldt, pnewdt, dtime, temp, dtemp, celent
+      integer  :: ndi, nshr, layer, kspt, kstep, kinc
 
-      ! implicit real(wp) (a-h, o-z)
-      integer :: ntens, nstatev, naddvar, nprops, npt, noel, idset, numberofphases
-      real(wp) :: eunloading, plasticmultiplier
-      character(len=80), intent(in):: cmname
-      real(wp), intent(inout) :: stress(ntens), dstran(ntens),statev(nstatev),additionalvar(naddvar),props(nprops)
+      eunloading        = 0.0_wp
+      plasticmultiplier = 0.0_wp
 
+      ! Anura3D additional variables used here: total times and the time increment.
+      ! (1-6: porosity, pore pressures, saturation; 10-11: load step and time step.)
+      time(1) = additionalvar(7)   ! total real time
+      time(2) = additionalvar(8)   ! overall total time
+      dtime   = additionalvar(9)   ! time increment
 
-!---local variables required in standard umat
-      integer :: istep, timestep
-      real(wp), dimension(:), allocatable :: ddsddt ! only for fully coupled thermal analysis: variation of stress increment due to temperature
-      real(wp), dimension(:), allocatable :: drplde ! only for fully coupled thermal analysis: variation of volumetric heat generation due to strain increment
-      real(wp), dimension(:), allocatable :: stran
-      real(wp), dimension(:), allocatable :: time
-      real(wp), dimension(:), allocatable :: predef
-      real(wp), dimension(:), allocatable :: dpred
-      real(wp), dimension(:), allocatable :: coords
-      real(wp), dimension(:,:), allocatable :: ddsdde ! jacobian matrix of the constitutive model (tangent stiffness matrix in case of mc)
-      real(wp), dimension(:,:), allocatable :: drot
-      real(wp), dimension(:,:), allocatable :: dfgrd0
-      real(wp), dimension(:,:), allocatable :: dfgrd1
-      real(wp) :: sse, spd, scd ! specific elastic strain energy, plastic dissipation, creep dissipation
-      real(wp) :: rpl ! only for fully coupled thermal analysis: volumetric heat generation
-      real(wp) :: drpldt ! only for fully coupled thermal analysis: variation of volumetric heat generation due to temperature
-      real(wp) :: pnewdt, dtime, temp, dtemp, celent
-      real(wp) :: value ! auxiliary variable holding any real valued number
-      real(wp) :: porosity, waterpressure, waterpressure0, gaspressure, gaspressure0, degreesaturation
+      ddsdde = 0.0_wp; ddsddt = 0.0_wp; drplde = 0.0_wp; stran = 0.0_wp
+      predef = 0.0_wp; dpred = 0.0_wp; coords = 0.0_wp; drot = 0.0_wp
+      dfgrd0 = 0.0_wp; dfgrd1 = 0.0_wp
+      sse = 0.0_wp; spd = 0.0_wp; scd = 0.0_wp; rpl = 0.0_wp; drpldt = 0.0_wp
+      pnewdt = 1.0_wp; temp = 0.0_wp; dtemp = 0.0_wp; celent = 0.0_wp
+      ndi = 3; nshr = ntens - 3; layer = 0; kspt = 0; kstep = 0; kinc = 0
 
+      call umat_bingham(stress, statev, ddsdde, sse, spd, scd, rpl, ddsddt, drplde, drpldt,   &
+                        stran, dstran, time, dtime, temp, dtemp, predef, dpred, cmname,       &
+                        ndi, nshr, ntens, nstatev, props, nprops, coords, drot, pnewdt,      &
+                        celent, dfgrd0, dfgrd1, noel, npt, layer, kspt, kstep, kinc)
 
-      integer :: ndi, nshr, layer, kspt, kstep, kinc
-
-!---local variables defned by the user
-! e.g. integer :: var_local
-!---user can define here additional variables
-
-      allocate( ddsddt(ntens), drplde(ntens), stran(ntens), time(2), predef(1), dpred(1),  &
-         coords(3), ddsdde(ntens,ntens), drot(3,3), dfgrd0(3,3), dfgrd1(3,3) )
-
-!initialization
-      eunloading = 0.0
-      plasticmultiplier = 0.0
-
-!rename additional variables
-      porosity = additionalvar(1)
-      waterpressure = additionalvar(2)
-      waterpressure0 = additionalvar(3)
-      gaspressure = additionalvar(4)
-      gaspressure0 = additionalvar(5)
-      degreesaturation = additionalvar(6)
-      time(1) = additionalvar(7)   !totalrealtime
-      time(2) = additionalvar(8)   !overalltotaltime
-      dtime = additionalvar(9)     !timeincrement
-      istep = additionalvar(10)
-      timestep = additionalvar(11)   !note: very first time and load step: istep=1 and timestep=1
-!call the umat
-      call umat(stress, statev, ddsdde, sse, spd, scd, rpl, ddsddt, drplde, drpldt, stran, dstran, time, dtime, temp, &
-         dtemp, predef, dpred, cmname, ndi, nshr, ntens, nstatev, props, nprops, coords, drot, pnewdt, celent, dfgrd0, &
-         dfgrd1, noel, npt, layer, kspt, kstep, kinc)
-
-
-!---definition of eunloading -> required to define the max time step
+      ! Required by Anura3D to set the maximum time step
       eunloading = props(5)
-!---always define this value to run the simulation
-
-! plasticmultiplier can be given as an output because plastic points can be plotted as a result
    end subroutine esm_bingham
 
-   subroutine umat(stress,statev,ddsdde,sse,spd,scd, &
-      rpl,ddsddt,drplde,drpldt, &
-      stran,dstran,time,dtime,temp,dtemp,predef,dpred,cmname, &
-      ndi,nshr,ntens,nstatev,props,nprops,coords,drot,pnewdt, &
-      celent,dfgrd0,dfgrd1,noel,npt,layer,kspt,kstep,kinc)
+   ! ---------------------------------------------------------------------------
+   ! UMAT-style stress update
+   ! ---------------------------------------------------------------------------
+   subroutine umat_bingham(stress, statev, ddsdde, sse, spd, scd, rpl, ddsddt, drplde, drpldt, &
+                           stran, dstran, time, dtime, temp, dtemp, predef, dpred, cmname,    &
+                           ndi, nshr, ntens, nstatev, props, nprops, coords, drot, pnewdt,   &
+                           celent, dfgrd0, dfgrd1, noel, npt, layer, kspt, kstep, kinc)
+      character(len=80) :: cmname
+      integer  :: ntens, nstatev, nprops, ndi, nshr, noel, npt, layer, kspt, kstep, kinc
+      real(wp) :: sse, spd, scd, rpl, drpldt, dtime, temp, dtemp, pnewdt, celent
+      real(wp) :: stress(ntens), statev(nstatev), ddsdde(ntens,ntens), ddsddt(ntens), drplde(ntens)
+      real(wp) :: stran(ntens), dstran(ntens), time(2), predef(1), dpred(1), props(nprops)
+      real(wp) :: coords(3), drot(3,3), dfgrd0(3,3), dfgrd1(3,3)
 
-      implicit none
+      real(wp) :: young, nu, tau_y, viscosity, k_liquid, p_cav
+      real(wp) :: sig6(6), deps6(6), rate6(6), dev_rate6(6), stiff_e(6,6)
+      real(wp) :: p, J2, G, K, p_liquid
+      integer  :: ptype
 
-      character(len=80) cmname
-      integer :: ntens,nstatev,nprops,ndi,nshr,noel, &
-         npt,layer,kspt,kstep,kinc
-      real(wp) :: sse,spd,scd,rpl,drpldt,dtime,temp,dtemp, &
-         pnewdt,celent
-      real(wp) :: stress(ntens),statev(nstatev), &
-         ddsdde(ntens,ntens),ddsddt(ntens),drplde(ntens), &
-         stran(ntens),dstran(ntens),time(2),predef(1),dpred(1), &
-         props(nprops),coords(3),drot(3,3),dfgrd0(3,3),dfgrd1(3,3)
-
-
-      ! arguments:
-      !          i/o  type
-      !  props    i   r()  : list with model parameters
-      !  dstran   i   r()  : strain increment
-      !  ddsdde   o   r(,) : material stiffness matrix
-      !  stress  i/o  r()  : stresses
-      !  statev  i/o  r()  : state variables
-
-      !---  local variables
-      real(wp) :: dsig(ntens), sig(ntens), strainrate(ntens), devstrainrate(ntens), sigma(ntens)
-      real(wp) :: dstranvol
-      real(wp):: eel, enu, yieldstress, viscosity, bulkmodulusliquid, liquidpressurecavitation, one, two, g
-      real(wp):: shearstress, fac, d1,d2
-      real(wp):: volstrainrate, volstrainratecomponent, liquidpressure, liquidpressureincrement
-      logical ::  computepressure
-      integer :: i
-
-
-      eel = props(1)
-      enu = props(2)
-      yieldstress=props(3)
+      young     = props(1)
+      nu        = props(2)
+      tau_y     = props(3)
       viscosity = props(4)
-      bulkmodulusliquid=props(5)
-      liquidpressurecavitation=props(6)
-      one = 1.0d0
-      two = 2.0d0
-      g = eel/(two*(one + enu))
+      k_liquid  = props(5)
+      p_cav     = props(6)
 
-      if (ntens == 6) then ! 3d
-         shearstress =sqrt (( (stress(1) + &
-            -stress(2))**2 + &
-            (stress(1) + &
-            -stress(3))**2 + &
-            (stress(2)+ &
-            -stress(3))**2 ) / 3.0 + &
-            ( stress(4)**2 + &
-            stress(5)**2 + &
-            stress(6)**2 ) * 2.0)
-      else if (ntens == 4) then ! 2d
-         shearstress =sqrt (( (stress(1) + &
-            -stress(2))**2 + &
-            (stress(1)+ &
-            -stress(3))**2 + &
-            (stress(2)+ &
-            -stress(3))**2 ) / 3.0 + &
-            ( stress(4)**2) * 2.0)
-      end if
+      select case (ntens)
+      case (6)
+         ptype = PROBLEM_3D
+      case (4)
+         ptype = PROBLEM_PLANE_STRAIN   ! also axisymmetric: same components
+      case default
+         error stop "umat_bingham: only ntens = 6 (3D) and 4 (plane strain / axisymmetric) are supported"
+      end select
 
-      if   (shearstress.le.sqrt(2.0)*yieldstress) then
-         ! calculate elastic stress increment (dsige = elastic stiffness d * strain increment deps)
-         fac = two * g / ( one - two * enu )
-         d1 = fac * ( one - enu )
-         d2 = fac * enu
-         dstranvol = dstran(1) + dstran(2) + dstran(3)
-         dsig(1) = (d1 - d2) * dstran(1) + d2 * dstranvol
-         dsig(2) = (d1 - d2) * dstran(2) + d2 * dstranvol
-         dsig(3) = (d1 - d2) * dstran(3) + d2 * dstranvol
-         dsig(4) = g * dstran(4)
+      sig6  = inflate(stress, ptype)
+      deps6 = inflate(dstran, ptype)
 
-         if (ntens == 6) then
-            dsig(5) = g * dstran(5)
-            dsig(6) = g * dstran(6)
-         end if
+      p  = calc_p_inv(sig6)
+      J2 = calc_J2_inv(calc_dev_stress(sig6, p))
 
-         ! elastic stress
-         sig = stress + dsig
+      if (sqrt(J2) <= tau_y) then
+         ! ---------------------------------------------------------------------
+         ! Solid: linear elastic
+         ! ---------------------------------------------------------------------
+         G       = calc_G_from_E_nu(young, nu)
+         K       = calc_K_from_G_nu(G, nu)
+         stiff_e = calc_stiffness_GK(G, K)
 
-         ! stress state parameters update
-         do i = 1, ntens
-            stress(i) = sig(i)
-         end do
-
-         ddsdde = 0.0
-         ddsdde(1:3,1:3) = d2
-         ddsdde(1,1) = d1
-         ddsdde(2,2) = d1
-         ddsdde(3,3) = d1
-         ddsdde(4,4) = g
-         if (ntens == 6) then
-            ddsdde(5,5) = g
-            ddsdde(6,6) = g
-         end if
-
+         stress = deflate(sig6 + matmul(stiff_e, deps6), ptype)
+         ddsdde = deflate_stiffness(stiff_e, ptype)
          return
-      else
-
-         sigma = stress
-
-         dstranvol = dstran(1) + dstran(2) + dstran(3)
-         strainrate = dstran / dtime
-
-         volstrainrate = strainrate(1) + strainrate(2) + strainrate(3)
-         volstrainratecomponent = volstrainrate / 3.0
-         devstrainrate(1:3) = strainrate(1:3) - volstrainratecomponent
-         devstrainrate(4:ntens) = strainrate(4:ntens)
-
-
-         ! consider stress state of previous time step
-         liquidpressure = (stress(1)+stress(2)+stress(3))/3
-
-         computepressure = (liquidpressure.lt.liquidpressurecavitation)
-
-         if(computepressure) then
-
-            liquidpressureincrement = bulkmodulusliquid  * dstranvol
-
-            liquidpressure = liquidpressure + liquidpressureincrement
-
-
-            if(liquidpressure .gt. liquidpressurecavitation) then
-               liquidpressure=liquidpressurecavitation
-               stress(1:3) = liquidpressure
-               stress(4:ntens) = 0.0
-               return
-            end if
-
-            sigma(1:3) = liquidpressure
-            sigma(4:ntens) = 0.0
-
-            sigma(1:3) = liquidpressure +  &
-               two * viscosity * devstrainrate(1:3)
-            sigma(4:ntens) = viscosity * devstrainrate(4:ntens)
-
-         else
-            liquidpressure=liquidpressurecavitation
-            stress(1:3) = liquidpressure
-            stress(4:ntens) = 0.0
-            return
-
-         end if
-
-         stress = sigma
       end if
-   end subroutine umat
+
+      ! -------------------------------------------------------------------------
+      ! Fluid: liquid pressure from the volumetric strain increment, deviatoric
+      ! stress from the strain rate. Cavitation caps the liquid pressure.
+      ! -------------------------------------------------------------------------
+      if (p >= p_cav) then
+         stress = deflate([p_cav, p_cav, p_cav, 0.0_wp, 0.0_wp, 0.0_wp], ptype)
+         return
+      end if
+
+      p_liquid = p + k_liquid * calc_eps_vol_inv(deps6)
+      if (p_liquid > p_cav) then
+         stress = deflate([p_cav, p_cav, p_cav, 0.0_wp, 0.0_wp, 0.0_wp], ptype)
+         return
+      end if
+
+      rate6     = deps6 / dtime
+      dev_rate6 = calc_dev_strain(rate6, calc_eps_vol_inv(rate6))
+
+      ! Normal: p_l + 2 mu edot_ii.  Shear: mu gammadot_ij (engineering shear rate).
+      sig6(1:3) = p_liquid + 2.0_wp * viscosity * dev_rate6(1:3)
+      sig6(4:6) = viscosity * dev_rate6(4:6)
+      stress    = deflate(sig6, ptype)
+   end subroutine umat_bingham
 
 end module mod_bingham
