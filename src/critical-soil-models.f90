@@ -1,6 +1,8 @@
-! Public API of critical-soil-models. Users import everything they need with
+! Public API of critical-soil-models: the one module users import, with an
+! `only` list so each name's origin stays visible, e.g.
 !
-!    use critical_soil_models
+!    use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, &
+!                                    integrate_stress, INTEGRATION_EULER
 !
 ! Only the names listed below are exported. Internal modules (per-model pure
 ! functions, UMAT wrappers, CMNAME parsing) stay private to the library. Solvers

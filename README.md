@@ -21,10 +21,12 @@ As pointed out in (*Kayenta Paper Add Here*) it is extremly difficult to figure 
 
 ## Usage
 
-Everything user-facing comes from one module:
+Everything user-facing comes from one module. Import what you use with an `only` list, so it stays
+clear where each name comes from (Fortran has no namespaces):
 
 ```fortran
-use critical_soil_models
+use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
+                                integrator_params_t, integrate_stress, INTEGRATION_EULER
 ```
 
 It exports the working precision `wp`, the base type `csm_model_t`, the stress integrators

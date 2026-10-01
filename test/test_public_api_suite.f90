@@ -1,8 +1,11 @@
-! Exercises the library only through the public module, `use critical_soil_models`.
+! Exercises the library only through the public module, critical_soil_models.
 ! A name missing from the public API fails to compile here.
 
 module mod_test_public_api_suite
-   use critical_soil_models
+   use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
+                                   mcss_save_state, linear_elastic_model_t, le_from_props, &
+                                   integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
+                                   integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
    use ieee_arithmetic, only: ieee_is_finite
    use testdrive,       only: new_unittest, unittest_type, error_type, check
    implicit none

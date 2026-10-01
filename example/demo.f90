@@ -1,7 +1,9 @@
 ! Simple shear of a Mohr-Coulomb strain-softening (MCSS) element, driven through
 ! the public API. Run with:  fpm run --example demo
 program demo
-   use critical_soil_models
+   use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
+                                   integrator_params_t, integrate_stress, INTEGRATION_EULER, &
+                                   print_banner
    implicit none
 
    ! PROPS(1:13): G [kPa], nu, c_peak, c_res [kPa], phi_peak, phi_res, psi_peak, psi_res [deg],

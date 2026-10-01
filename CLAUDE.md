@@ -89,7 +89,7 @@ Software design docs (`ARCHITECTURE.md`, `CONVENTIONS.md`, `TODO.md`) stay in Ma
 ### Public API
 
 `src/critical-soil-models.f90` defines module `critical_soil_models`, the single module users import
-(`use critical_soil_models`, like `use fortplot`). It is `private` by default and re-exports only the
+(like `fortplot`), with an `only` list as everywhere else: `use critical_soil_models, only: ...`. It is `private` by default and re-exports only the
 user-facing names. When adding a model or integrator, export its type, constructor and state helpers
 there and extend `test/test_public_api_suite.f90`, which compiles against that module alone.
 
@@ -205,13 +205,20 @@ integer, parameter :: MAX_ITERATIONS = 1000
 
 ### Use Statements with `only` Clause
 
+**Always** write `use <module>, only: <names>`, including for this library's own public module
+(`use critical_soil_models, only: ...`). Fortran has no namespaces, so the `only` list is the only
+place a reader can see where each name comes from. A bare `use` needs a stated reason in a comment
+next to it (e.g. a test whose purpose is to import an entire module).
+
 ```fortran
 ! Good
 use iso_fortran_env, only: real64, int32
 use mod_csm_model, only: csm_model_t
+use critical_soil_models, only: wp, mcss_model_t, integrate_stress, INTEGRATION_EULER
 
-! Bad — pollutes namespace, hides dependencies
+! Bad — pollutes namespace, hides where names come from
 use iso_fortran_env
+use critical_soil_models
 ```
 
 ### Implicit None
