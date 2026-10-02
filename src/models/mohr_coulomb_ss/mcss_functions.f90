@@ -14,6 +14,7 @@ module mod_mcss_functions
    use mod_voigt_utils,        only: calc_dev_stress
    use mod_strain_invariants,  only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
    use mod_stress_invar_deriv, only: calc_dp_by_dsig, calc_dJ_by_dsig, calc_dJ3_by_dsig
+   use mod_csm_tangent,        only: continuum_tangent
    implicit none
    private
 
@@ -24,6 +25,7 @@ module mod_mcss_functions
    public :: mcss_update_hardening
    public :: mcss_elastic_stiffness
    public :: mcss_hardening_modulus
+   public :: mcss_continuum_tangent
 
    real(wp), parameter :: INV_SQRT3   = 0.577350269189626_wp   !! 1/sqrt(3)
    real(wp), parameter :: SQRT3_OVER2 = 0.866025403784439_wp   !! sqrt(3)/2
@@ -222,6 +224,27 @@ contains
    ! ===========================================================================
    ! Private helpers (Abbo & Sloan model-specific)
    ! ===========================================================================
+
+   ! ---------------------------------------------------------------------------
+   ! Continuum elastoplastic tangent at a stress on the yield surface (GPU path;
+   ! the class layer uses csm_model_t%elastoplastic_tangent). The caller checks
+   ! that the point is plastic and handles is_singular.
+   ! ---------------------------------------------------------------------------
+   pure subroutine mcss_continuum_tangent(params, state, sig, stiff_ep, is_singular)
+      type(mcss_params_t), intent(in)  :: params
+      type(mcss_state_t),  intent(in)  :: state
+      real(wp),            intent(in)  :: sig(6)
+      real(wp),            intent(out) :: stiff_ep(6,6)
+      logical,             intent(out) :: is_singular
+
+      real(wp) :: m_vec(6)
+
+      m_vec = mcss_plastic_potential(params, state, sig)
+      call continuum_tangent(mcss_elastic_stiffness(params, state), &
+                             mcss_flow_rule(params, state, sig), m_vec, &
+                             mcss_hardening_modulus(params, state, sig, m_vec), &
+                             stiff_ep, is_singular)
+   end subroutine mcss_continuum_tangent
 
    pure function calc_K(asp, lode, s3ta, sin_angle) result(K)
       !! Abbo-Sloan smoothing function K(θ, φ).

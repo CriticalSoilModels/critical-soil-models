@@ -1,9 +1,12 @@
 ! Abstract base type for all constitutive soil models.
 ! Every concrete model (MCSS, NorSand, MC-SR, etc.) extends this type
-! and implements the seven deferred procedures.
+! and implements the eight deferred procedures. elastoplastic_tangent is
+! implemented once here from those procedures; a model may override it.
 
 module mod_csm_model
-   use mod_csm_kinds, only: wp
+   use mod_csm_kinds,   only: wp
+   use mod_csm_tangent, only: continuum_tangent
+   use stdlib_logger,   only: global_logger
    implicit none
 
    ! ---------------------------------------------------------------------------
@@ -27,6 +30,7 @@ module mod_csm_model
       procedure(snapshot_iface),     deferred :: snapshot
       procedure(restore_iface),      deferred :: restore
       procedure(harden_mod_iface),   deferred :: hardening_modulus
+      procedure :: elastoplastic_tangent => csm_elastoplastic_tangent
    end type csm_model_t
 
    ! ---------------------------------------------------------------------------
@@ -113,5 +117,40 @@ module mod_csm_model
       end function harden_mod_iface
 
    end interface
+
+contains
+
+   subroutine csm_elastoplastic_tangent(self, sig, ftol, stiff_ep)
+      !! Continuum elastoplastic tangent at the current stress and state, for a
+      !! Newton solver. Call after integrating the increment, with the end stress.
+      !!
+      !! Inside the surface (F < -ftol): the elastic stiffness. On the surface: D_ep
+      !! from continuum_tangent; if that is singular (n.D_e.m - H not positive), the
+      !! elastic stiffness and a logged warning.
+      class(csm_model_t), intent(in)  :: self
+      real(wp),           intent(in)  :: sig(6)        !! End-of-increment stress [kPa]
+      real(wp),           intent(in)  :: ftol          !! Yield tolerance, as given to the integrator [kPa]
+      real(wp),           intent(out) :: stiff_ep(6,6) !! Tangent d(sig)/d(eps) [kPa]
+
+      real(wp) :: stiff_e(6,6), n_vec(6), m_vec(6), H
+      logical  :: is_singular
+
+      stiff_e = self%elastic_stiffness()
+      if (self%yield_fn(sig) < -ftol) then
+         stiff_ep = stiff_e
+         return
+      end if
+
+      n_vec = self%flow_rule(sig)
+      m_vec = self%plastic_potential(sig)
+      H     = self%hardening_modulus(sig, m_vec)
+      call continuum_tangent(stiff_e, n_vec, m_vec, H, stiff_ep, is_singular)
+
+      if (is_singular) then
+         call global_logger%log_warning("singular elastoplastic tangent (n.De.m - H <= 0); " // &
+                                        "returning the elastic stiffness", &
+                                        module="mod_csm_model", procedure="elastoplastic_tangent")
+      end if
+   end subroutine csm_elastoplastic_tangent
 
 end module mod_csm_model

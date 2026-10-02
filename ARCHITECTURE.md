@@ -437,4 +437,6 @@ code that works across models (e.g. a single-element driver that accepts any
       or MCSS (real-world complexity)?
 - [ ] Integrator tolerance parameters: pass as arguments (current) or store inside
       the model type alongside yield_tol / max_iters?
-- [ ] Tangent stiffness (DDSDDE): elastic-only for now, consistent tangent later.
+- [ ] Tangent stiffness (DDSDDE): the UMATs still return the elastic stiffness. The continuum
+      tangent exists (`csm_model_t%elastoplastic_tangent`, `continuum_tangent`; theory manual,
+      "Continuum elastoplastic tangent"); switching the UMAT needs `UNSYMM` for non-associated flow.

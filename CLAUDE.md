@@ -56,7 +56,8 @@ Use `fpm clean` (not `fpm clean --all`) to avoid re-downloading it.
 
 See `ARCHITECTURE.md` for full design notes. Summary:
 
-- `src/core/csm_model.f90` — abstract base type `csm_model_t` with seven deferred procedures
+- `src/core/csm_model.f90` — abstract base type `csm_model_t` with eight deferred procedures and the concrete `elastoplastic_tangent`
+- `src/core/csm_tangent.f90` — pure `continuum_tangent` on plain arrays
 - `src/integrators/` — generic stress integrators (Euler substepping, cutting-plane return)
 - `../csm-tensors` (fpm dependency) — invariants and their derivatives, Voigt helpers and conventions, elastic conversions, and the `wp` kind (`mod_csm_kinds`); moved out of `src/` on 2026-09-30
 - `src/models/` — one subdirectory per model, each with `*_model.f90`, `*_functions.f90`, `umat_*.f90`

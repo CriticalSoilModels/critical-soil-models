@@ -25,6 +25,9 @@ module critical_soil_models
    ! Base type every model extends
    use mod_csm_model,            only: csm_model_t
 
+   ! Continuum elastoplastic tangent on plain arrays (models: csm_model_t%elastoplastic_tangent)
+   use mod_csm_tangent,          only: continuum_tangent, TANGENT_SINGULAR_TOL
+
    ! Stress integration
    use mod_integrate_stress,     only: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
    use mod_euler_substep,        only: euler_substep
@@ -39,7 +42,8 @@ module critical_soil_models
    use mod_le_types,             only: le_params_t, le_state_t
 
    ! Mohr-Coulomb strain softening (MCSS)
-   use mod_mcss_model,           only: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
+   use mod_mcss_model,           only: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state, &
+                                       mcss_initial_statev
    use mod_mcss_types,           only: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
 
    ! Bingham viscoplastic fluid: a direct stress update on plain data (no class layer)
@@ -58,6 +62,9 @@ module critical_soil_models
    ! Base type
    public :: csm_model_t
 
+   ! Tangent
+   public :: continuum_tangent, TANGENT_SINGULAR_TOL
+
    ! Stress integration
    public :: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
    public :: euler_substep, cutting_plane
@@ -69,7 +76,7 @@ module critical_soil_models
    public :: linear_elastic_model_t, le_from_props, le_params_t, le_state_t
 
    ! MCSS
-   public :: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
+   public :: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state, mcss_initial_statev
    public :: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
 
    ! Bingham

@@ -71,6 +71,7 @@ module mod_mcss_model
    private
 
    public :: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
+   public :: mcss_initial_statev
 
    real(wp), parameter :: DEG_TO_RAD = acos(-1.0_wp) / 180.0_wp
 
@@ -144,6 +145,25 @@ contains
          if (props(19) /= 0.0_wp) asp%smooth_coeff = props(19)
       end if
    end function mcss_as_params_from_props
+
+   pure function mcss_initial_statev(c_peak, phi_peak, psi_peak) result(statev)
+      !! STATEV for a virgin MCSS material point: peak strength, no plastic strain.
+      !! Takes the peak values as the user enters them in PROPS(3), PROPS(5), PROPS(7)
+      !! (angles in degrees) and stores the angles in radians, as mcss_load_state expects.
+      !! The solver's default STATEV = 0 means c = phi = psi = 0, which gives NaN stress,
+      !! so initialise with this (e.g. in SDVINI, or before the first call), e.g.
+      !!    statev = mcss_initial_statev(c_peak=10.0_wp, phi_peak=30.0_wp, psi_peak=10.0_wp)
+      real(wp), intent(in) :: c_peak    !! Peak cohesion [kPa], as PROPS(3)
+      real(wp), intent(in) :: phi_peak  !! Peak friction angle [degrees], as PROPS(5)
+      real(wp), intent(in) :: psi_peak  !! Peak dilation angle [degrees], as PROPS(7)
+      real(wp) :: statev(10)
+
+      statev(1)   = c_peak
+      statev(2)   = phi_peak * DEG_TO_RAD
+      statev(3)   = psi_peak * DEG_TO_RAD
+      statev(4:9) = 0.0_wp   ! plastic strain
+      statev(10)  = 0.0_wp   ! accumulated equivalent plastic strain
+   end function mcss_initial_statev
 
    subroutine mcss_load_state(model, statev)
       type(mcss_model_t), intent(inout) :: model

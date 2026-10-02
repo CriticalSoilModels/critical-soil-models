@@ -3,11 +3,12 @@
 
 module mod_test_public_api_suite
    use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
-                                   mcss_save_state, linear_elastic_model_t, le_from_props, &
+                                   mcss_save_state, mcss_initial_statev, linear_elastic_model_t, le_from_props, &
                                    integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                    integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
                                    to_internal, from_internal, ANURA3D_ORDER, &
-                                   bingham_params_t, bingham_from_props, bingham_update
+                                   bingham_params_t, bingham_from_props, bingham_update, &
+                                   continuum_tangent
    use ieee_arithmetic, only: ieee_is_finite
    use testdrive,       only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -30,7 +31,9 @@ contains
          new_unittest("MCSS via PROPS/STATEV, cutting plane", test_mcss_cutting_plane), &
          new_unittest("linear elastic via le_from_props",     test_linear_elastic),     &
          new_unittest("Voigt reorder: Anura3D round trip",    test_voigt_reorder),      &
-         new_unittest("Bingham via bingham_update",           test_bingham)             &
+         new_unittest("Bingham via bingham_update",           test_bingham),            &
+         new_unittest("tangent: method and continuum_tangent", test_tangent),           &
+         new_unittest("MCSS initial STATEV from labelled inputs", test_mcss_initial_statev) &
       ]
    end subroutine collect_public_api_suite
 
@@ -123,5 +126,61 @@ contains
       call check(error, abs(sig(4) - 5.0_wp * 1.0e-3_wp / 0.01_wp) < 1.0e-12_wp, .true., &
                  more="Bingham: tau_12 /= mu * gammadot")
    end subroutine test_bingham
+
+   subroutine test_tangent(error)
+      !! After simple shear past yield, the method gives D_ep (not D_e), and
+      !! continuum_tangent on the model's own n, m, H gives the same matrix.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t)        :: model
+      type(integrator_params_t) :: iparams
+      real(wp) :: sig(6), statev(10), stiff_ep(6,6), stiff_pure(6,6), m_vec(6)
+      logical  :: is_singular
+      integer  :: k
+
+      model  = mcss_from_props(MCSS_PROPS)
+      statev = 0.0_wp
+      statev(1:3) = [MCSS_PROPS(3), MCSS_PROPS(5) * DEG_TO_RAD, MCSS_PROPS(7) * DEG_TO_RAD]
+      call mcss_load_state(model, statev)
+
+      iparams = integrator_params_t(ftol=model%yield_tol)
+      sig     = [-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]
+      do k = 1, 200
+         call integrate_stress(model, sig, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
+                               INTEGRATION_EULER, iparams)
+      end do
+
+      call model%elastoplastic_tangent(sig, iparams%ftol, stiff_ep)
+      call check(error, any(stiff_ep /= model%elastic_stiffness()), .true., &
+                 more="tangent after yield is still D_e")
+      if (allocated(error)) return
+
+      m_vec = model%plastic_potential(sig)
+      call continuum_tangent(model%elastic_stiffness(), model%flow_rule(sig), m_vec, &
+                             model%hardening_modulus(sig, m_vec), stiff_pure, is_singular)
+      call check(error, .not. is_singular .and. all(stiff_pure == stiff_ep), .true., &
+                 more="continuum_tangent /= elastoplastic_tangent")
+   end subroutine test_tangent
+
+   subroutine test_mcss_initial_statev(error)
+      !! Peak values from the PROPS entries (angles in degrees) give the same STATEV as
+      !! building it by hand, and the loaded model is at peak and inside the surface at p0.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t) :: model
+      real(wp) :: statev(10), statev_ref(10)
+
+      statev = mcss_initial_statev(c_peak=MCSS_PROPS(3), phi_peak=MCSS_PROPS(5), psi_peak=MCSS_PROPS(7))
+      statev_ref      = 0.0_wp
+      statev_ref(1:3) = [MCSS_PROPS(3), MCSS_PROPS(5) * DEG_TO_RAD, MCSS_PROPS(7) * DEG_TO_RAD]
+      call check(error, all(abs(statev - statev_ref) <= epsilon(1.0_wp) * abs(statev_ref)), .true., &
+                 more="mcss_initial_statev /= peak state in radians, zero plastic strain")
+      if (allocated(error)) return
+
+      model = mcss_from_props(MCSS_PROPS)
+      call mcss_load_state(model, statev)
+      call check(error, model%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]) < 0.0_wp, &
+                 .true., more="isotropic state not inside the peak surface")
+   end subroutine test_mcss_initial_statev
 
 end module mod_test_public_api_suite

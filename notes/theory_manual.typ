@@ -115,6 +115,68 @@ This is the denominator in `euler_step` (#code("euler_substep.f90:158")) and in 
 i.e. the surface shrinks: *softening*. Each model supplies $H$ through `hardening_modulus`; the last form of @H-def is what the FD check
 (#code("test/fd_checks.f90")) measures, for any model.
 
+== Continuum elastoplastic tangent #tested <sec-tangent>
+
+For a Newton solver (element-driver; later the UMAT `DDSDDE`). Substituting $d lambda$ from @H-def into
+$d bold(sigma) = bold(D)^e (d bold(epsilon) - d lambda thin bold(m))$:
+$ d bold(sigma) = bold(D)^"ep" d bold(epsilon), quad
+  bold(D)^"ep" = bold(D)^e - ((bold(D)^e bold(m)) (bold(n)^T bold(D)^e)) / (bold(n) dot bold(D)^e bold(m) - H) $ <D-ep>
+(#code("src/core/csm_tangent.f90:54")). Not symmetric unless $bold(m) parallel bold(n)$ (MCSS: $psi != phi$).
+Two identities follow, and the tests use them: with $s = -H \/ (bold(n) dot bold(D)^e bold(m) - H)$,
+$ bold(n)^T bold(D)^"ep" = s thin bold(n)^T bold(D)^e, quad bold(D)^"ep" bold(m) = s thin bold(D)^e bold(m), $
+so for perfect plasticity ($H = 0$) a plastic strain rate along $bold(m)$ gives no stress rate, and no strain rate
+moves the stress off the surface.
+
+*Continuum, not consistent.* @D-ep is the tangent of the rate equations at the end-of-increment state. It is
+not the derivative of either integrator's $Delta bold(sigma)(Delta bold(epsilon))$: Euler substepping with error control and drift
+correction has no closed-form derivative, and neither integrator is a closed-point return. So Newton with
+$bold(D)^"ep"$ converges faster than with $bold(D)^e$ but not quadratically; the error grows with the increment.
+
+*Implementation* (decided 2026-10-01):
+- `continuum_tangent(stiff_e, n_vec, m_vec, H, stiff_ep, is_singular)`, a pure subroutine on plain arrays
+  (#code("src/core/csm_tangent.f90"); GPU path, exported). It does not decide whether the point is plastic.
+- `csm_model_t%elastoplastic_tangent(sig, ftol, stiff_ep)` (#code("src/core/csm_model.f90:123")), a concrete
+  (not deferred) binding written once from the eight deferred procedures; a model may override it.
+  Elastic if $F(bold(sigma)) < -"ftol"$ (line 139); otherwise @D-ep. A subroutine, not a function, because it logs.
+- Per-model pure wrapper for the GPU path: `mcss_continuum_tangent` (#code("mcss_functions.f90:233")). Linear
+  elastic has none (always elastic).
+- element-driver's `csm_update` returns `elastoplastic_tangent` at the end stress, with `iparams%ftol`.
+
+*Elastic or plastic.* Decided by the yield function at the end stress, not by the integrator: an increment that
+unloads ends inside the surface and gets $bold(D)^e$. An elastic increment that ends exactly on the surface would
+get $bold(D)^"ep"$, harmless for a Newton tangent. The integrators are unchanged.
+
+*Singular denominator.* $bold(n) dot bold(D)^e bold(m) - H <= 10^(-10) |bold(n) dot bold(D)^e bold(m)|$ (`TANGENT_SINGULAR_TOL`, line 47):
+softening at least as steep as the elastic response, or $bold(n) = bold(0)$. The pure function returns
+$bold(D)^e$ and `is_singular`; the method logs a warning (stdlib `global_logger`) and returns $bold(D)^e$. The cutting
+plane `error stop`s on the same condition (@sec-cutting-plane).
+
+*Evidence* (#code("test/test_tangent_suite.f90"), 2026-10-01). Identities above to $10^(-10) |bold(D)^e|$ for $H = plus.minus 500, 0$;
+singular cases ($H = bold(n) dot bold(D)^e bold(m)$, $H = 2 bold(n) dot bold(D)^e bold(m)$, $bold(n) = bold(0)$) return $bold(D)^e$ exactly; linear elastic
+and an MCSS isotropic state return $bold(D)^e$. On the MCSS surface after simple shear past yield, the integrated
+$Delta bold(sigma)$ for $Delta bold(epsilon) = h bold(d)$ approaches $bold(D)^"ep" h bold(d)$ at $O(h)$ along two loading directions:
+
+#table(
+  columns: (auto, auto, auto, auto, auto),
+  table.header([*Integrator*], [*$bold(d)$*], [*$h = 10^(-5)$*], [*$10^(-6)$*], [*$10^(-7)$*]),
+  [Euler], [simple shear], [$2.3 times 10^(-4)$], [$2.3 times 10^(-5)$], [$2.3 times 10^(-6)$],
+  [Euler], [mixed], [$3.8 times 10^(-4)$], [$3.8 times 10^(-5)$], [$3.8 times 10^(-6)$],
+  [cutting plane], [simple shear], [$6.6 times 10^(-6)$], [$1.6 times 10^(-12)$], [$3.1 times 10^(-12)$],
+  [cutting plane], [mixed], [$6.9 times 10^(-4)$], [$6.9 times 10^(-5)$], [$6.9 times 10^(-6)$],
+)
+(relative error $|Delta bold(sigma) - bold(D)^"ep" h bold(d)| \/ |bold(D)^"ep" h bold(d)|$). In the rounded triaxial corner
+(axial compression with equal lateral strains, $theta = 30 degree > theta_T = 29.5 degree$), Euler along the path:
+$1.0 times 10^(-4)$, $1.0 times 10^(-5)$, $1.0 times 10^(-6)$ (test `MCSS triaxial corner`). Steep softening (`factor` = $10^8$ after yield) makes
+$H > bold(n) dot bold(D)^e bold(m)$; the method returns $bold(D)^e$ and logs.
+
+*In element-driver* (MCSS drained triaxial, 1000 increments of 0.01%, measured 2026-10-01, elastic
+$->$ continuum tangent): Euler mean Newton iterations per increment 33.5 $->$ 15.8 at 50 kPa and
+20.7 $->$ 3.0 at 100 kPa (max 106 $->$ 5); cutting plane 40.6 $->$ 19.2 and 41.3 $->$ 35.5. Before the peak 2--4
+iterations; after it, bimodal (3 or 35--45), which suggests iterates switching between loading and
+unloading under softening. At 200 kPa both integrators now *fail* at increment 166, the snap-back of
+element-driver I13 ($H > E m_1 n_1$ at the peak): no nearby solution under axial strain control, and the
+elastic-tangent iteration had jumped to a distant one. Open (@sec-bug-log).
+
 == Algorithm <sec-substep>
 
 + *Elastic predictor*: $bold(sigma)_"tr" = bold(sigma) + bold(D)^e Delta bold(epsilon)$. If $F(bold(sigma)_"tr") < "ftol"$ the step is elastic.
@@ -331,6 +393,7 @@ the elastic predictor until $|F| < "ftol"$. They could share one implementation.
 (2026-09-28):* keep separate implementations in each routine for now; revisit once both are
 implemented and tested, so a shared kernel does not couple two routines still being validated.
 
+#include "integration_alternatives.typ"
 = Mohr–Coulomb Strain Softening (MCSS) <ch-mcss>
 
 Smooth Mohr–Coulomb (Abbo & Sloan 1995) with exponential softening of $c, phi, psi$; code in
@@ -541,7 +604,9 @@ compressive range.
   [10], [$epsilon_q^p$], [accumulated equivalent plastic strain, drives softening], [—],
 )
 Layout defined only in `mcss_load_state` / `mcss_save_state` (#code("mcss_model.f90")). Legacy
-initialises the state to peak values at `KSTEP = 1`, `KINC = 1`.
+initialises the state to peak values at `KSTEP = 1`, `KINC = 1`; here the caller does, with
+`mcss_initial_statev(c_peak, phi_peak, psi_peak)` (peak values as in `PROPS(3)`, `PROPS(5)`, `PROPS(7)`,
+angles in degrees). `STATEV = 0` gives NaN stress.
 
 == Legacy stress integration schemes <sec-legacy-integration>
 
@@ -928,6 +993,12 @@ the decision or fixes the bug. Details stay in the section referenced.
   [09-30], [Rejected: root abstract type above `csm_model_t` with a type-bound `update_stress` and the integrator stored on the model], [Grows the class layer and moves integration into methods (principles 3–4)], [@ch-principles], [`18aa83d`],
   [09-30], [Bingham enters as a pure update on plain data, outside the class layer (decision 1, proposed); focus on Bingham before MCSR], [Bingham is not a yield-surface return; MCSR needs more design decisions], [@sec-bingham-decisions], [`18aa83d`],
   [09-30], [Bingham ported: `bingham_params_t` + pure functions + non-pure `bingham_update`; Newtonian fluid regime and start-of-increment switch kept; no tangent returned; $Delta t <= 0$ logged with stress unchanged; `esm_bingham` removed; UMAT wrapper deferred], [Direct, iteration-free update; logging kept out of the pure physics], [@sec-bingham-decisions], [`75d0433`],
+  [10-01], [Continuum elastoplastic tangent @D-ep: pure `continuum_tangent` on plain arrays + one concrete (not deferred) `csm_model_t%elastoplastic_tangent` binding; per-model pure wrapper (`mcss_continuum_tangent`)], [Formula is model-independent; a deferred binding would copy it into every model; pure layer keeps the GPU path], [@sec-tangent], [—],
+  [10-01], [Continuum, not consistent, tangent], [Neither integrator has a closed-form derivative (substepping, drift correction)], [@sec-tangent], [—],
+  [10-01], [Tangent is elastic when $F(bold(sigma)_"end") < -"ftol"$; caller passes `ftol`; integrators unchanged], [Unloading increments must get $bold(D)^e$; `ftol` lives in `integrator_params_t`, not on the model], [@sec-tangent], [—],
+  [10-01], [Singular denominator ($<= 10^(-10) |bold(n) dot bold(D)^e bold(m)|$): return $bold(D)^e$, `is_singular` from the pure function, warning logged by the method], [Newton can continue; pure layer stays I/O-free], [@sec-tangent], [—],
+  [10-01], [element-driver `csm_update` returns `elastoplastic_tangent` (its milestone 6, I8); pending, see the snap-back bug], [Newton was slow with $bold(D)^e$ under plasticity], [@sec-tangent], [—],
+  [10-02], [`mcss_initial_statev(c_peak, phi_peak, psi_peak)`: virgin `STATEV(1:10)` from the labelled peak inputs, angles in degrees as in `PROPS`, stored in radians; exported], [Solver default `STATEV = 0` gives NaN; the radian/degree split between `STATEV` and `PROPS` is easy to get wrong], [@sec-statev], [—],
   [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [`0e7e5ad`, csm-tensors `1d18c36`],
 )
 
@@ -951,7 +1022,17 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-27], [`umat_mcss`, `umat_linear`], [Voigt order hard-coded to Anura3D: σ13/σ23 swapped for Abaqus 3D (UMAT test: 25 kPa stress error when reintroduced)], [fixed], [`7dbb010`],
   [09-30], [`umat_mcss`, `umat_linear`], [`to_internal(STRESS(1:NTENS), ...)` with NTENS = 4 or 3 passed a short array to a 6-component dummy: out-of-bounds read in 2D], [fixed (call removed)], [`7dbb010`],
   [09-30], [MCSR, NorSand, Bingham UMATs], [Voigt order not set to Abaqus (MCSR's Anura3D reorder is commented out; NorSand/Bingham unverified). Not reachable from `UMAT`], [open (on porting)], [—],
-  [09-27], [`umat_mcss`], [DDSDDE is the elastic stiffness, not a consistent tangent (slow implicit convergence)], [open], [—],
+  [09-27], [`umat_mcss`], [DDSDDE is the elastic stiffness, not a consistent tangent (slow implicit convergence)], [open (`elastoplastic_tangent` available, @sec-tangent; UMAT not switched: needs `UNSYMM` for $psi != phi$)], [—],
+  [10-01], [element-driver + continuum tangent], [MCSS drained triaxial at 200 kPa fails at the snap-back (increment 166) with $bold(D)^"ep"$ for both integrators; passes with $bold(D)^e$. Post-peak Newton bimodal (3 or 35--45 iterations)], [open], [—],
+  [10-02], [`umat_mcss` (#code("umat_mcss.f90:71"))], [`STATEV` is used as given: with the solver's default `STATEV = 0` ($c = phi = psi = 0$) the first shear increment returns NaN stress and state (probe, 3D, $gamma = 10^(-4)$ from $p = -100$ kPa). The user must initialise `STATEV(1:3)` to the peak values in radians; nothing checks it. Legacy initialised them on the first increment. Helper added 10-02: `mcss_initial_statev` (the UMAT still does not initialise)], [open], [—],
+  [10-02], [`euler_step` (#code("euler_substep.f90:158")) + `correct_drift`], [No guard on $bold(n) dot bold(D)^e bold(m) - H <= 0$: with softening steeper than the elastic response, $d lambda < 0$ is clamped to 0 and the normal drift correction projects the stress back, so the stress stays on the *peak* surface with $epsilon_q^p = 0$ and no softening, silently (probe: `factor` $= 10^6$, $H = 1.5 times 10^7$ vs $1.2 times 10^4$; after 200 shear increments $c = c_p$, $|F| = 2 times 10^(-11)$). A zero denominator divides by zero. The cutting plane `error stop`s on the same condition], [open], [—],
+  [10-02], [`mcss_as_params_from_props` (#code("mcss_model.f90:122"))], [Each of `PROPS(14:19)` is overridden independently: setting $theta_T$ alone keeps $A_1 dots B_2$ derived for $29.5 degree$, so $K$ jumps at $theta_T$ (probe, $phi = 30 degree$, $theta_T = 25 degree$: inner $K = 0.784$, outer $1.048$). `PROPS(14)` is in radians while `PROPS(5:8)` are in degrees. See the open item on deriving $A_1 dots B_2$], [open], [—],
+  [10-02], [`mcss_from_props` (#code("mcss_model.f90:113"))], [No validation of `PROPS`: `PROPS(11)` $= 0$ (yield tolerance) ends the first plastic increment with `error stop` in Pegasus (probe); `PROPS(13)` $= 0$ is not defaulted; `NPROPS < 13` reads out of bounds. `PROPS(12)` $= 0$ is the only defaulted entry], [open], [—],
+  [10-02], [`euler_substep` error estimate (#code("euler_substep.f90:106"))], [Relative error uses the stress only; the internal variables ($c, phi, psi$ through $epsilon_q^p$) are not in the estimate, whereas Sloan et al. (2001) take the larger of the stress and hardening-parameter errors. Under fast softening the state error is uncontrolled (not measured)], [open (accuracy)], [—],
+  [10-02], [`euler_substep` (#code("euler_substep.f90:60"))], [`stiff_e` is evaluated once per increment and reused in every substep and drift correction, contradicting the `elastic_stiffness` interface comment ("uses current state"). Correct for MCSS (constant $G, nu$); wrong for pressure-dependent elasticity (NorSand)], [latent], [—],
+  [10-02], [`calc_a_smooth` (#code("mcss_functions.f90:285"))], [$a = s c cot(phi)$ with an exact-zero branch $a = s c$: $a sin phi -> s c$ as $phi -> 0$ but is $0$ at $phi = 0$, so the potential loses its apex smoothing exactly when $psi = 0$ (e.g. $psi_p = psi_r = 0$). Computing $a sin phi = s c cos phi$ directly avoids the branch. Minor], [open], [—],
+  [10-02], [`mcss_plastic_potential` (#code("mcss_functions.f90:98"))], [The $psi -> phi$ interpolation range `J0` $= 0.001$ is in stress units: $10^(-3)$ kPa here, a different range if the solver works in Pa or MPa. Minor], [open], [—],
+  [10-02], [legacy MCSS wrapper], [`STATEV(2:3)` initialised from `PROPS(5)`, `PROPS(7)` in *degrees*, then read as radians: the first yield check uses $phi = 30$ rad], [legacy], [—],
   [09-27], [legacy MCSS], [$epsilon_q$ uses tensor-shear weighting (4× shear contribution)], [legacy], [departure 2],
   [09-27], [legacy MCSS], [$d epsilon_q \/ d bold(epsilon)^p = 0$ at a virgin state], [legacy], [departure 3],
   [09-27], [legacy MCSS], [Softening from total strain: strength recovers on reversal], [legacy], [departure 1],
