@@ -25,14 +25,34 @@ Everything user-facing comes from one module. Import what you use with an `only`
 clear where each name comes from (Fortran has no namespaces):
 
 ```fortran
-use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
+use critical_soil_models, only: wp, mcss_model_t, mcss_model, &
                                 integrator_params_t, integrate_stress, INTEGRATION_EULER
+
+type(mcss_model_t) :: model
+model = mcss_model(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                   phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                   factor=100.0_wp)                        ! virgin state, parameters checked
+call integrate_stress(model, sig, deps, INTEGRATION_EULER, integrator_params_t(ftol=1.0e-8_wp))
 ```
 
 It exports the working precision `wp`, the base type `csm_model_t`, the stress integrators
 (`integrate_stress` with `INTEGRATION_EULER` or `INTEGRATION_CUTTING_PLANE`, and `integrator_params_t`),
-and each model's type, constructor and state helpers (e.g. `mcss_model_t`, `mcss_from_props`,
-`mcss_load_state`, `mcss_save_state`). A complete simple-shear example is in `example/demo.f90`:
+the continuum tangent (`model%elastoplastic_tangent`, `continuum_tangent`), and for each model:
+
+- a one-step constructor from labelled inputs (`mcss_model(...)`, `linear_elastic_model(G=, nu=)`);
+- the same in pure form on plain data, for the functional / GPU path (`mcss_params(...)`,
+  `mcss_initial_state(params)`, `mcss_check_params(params)`);
+- PROPS / STATEV helpers for UMAT-style input: `mcss_set_params(...)` builds `PROPS` from labelled
+  inputs, `mcss_initial_statev(...)` builds `STATEV`, `mcss_from_props` / `mcss_load_state` /
+  `mcss_save_state` read and write them (pure forms: `mcss_params_from_props`,
+  `mcss_state_from_statev`, `mcss_statev_from_state`);
+- labels: `model%state_names()` names each entry of `model%snapshot(values)`, and
+  `mcss_props_names()` names each PROPS entry.
+
+MCSS PROPS has 18 entries: `G, nu, c_peak, c_res, phi_peak, phi_res, psi_peak, psi_res` (angles in
+degrees), `factor, yield_tol, max_substeps, dt_min`, then the optional Abbo–Sloan constants
+`lode_t, A1, A2, B1, B2, smooth_coeff`. The integrator is chosen by the CMNAME suffix
+(`_INTEG_CUTTING_PLANE`), not by PROPS. A complete simple-shear example is in `example/demo.f90`:
 
 ```bash
 fpm run --example demo

@@ -82,9 +82,9 @@ slot ordering.
 
 ## Abbo & Sloan transition angle θ_T — derive A/B constants from it
 
-`lode_t` (θ_T) can already be overridden via `PROPS(14)` (`mcss_as_params_from_props` in
+`lode_t` (θ_T) can already be overridden via `PROPS(13)` (`mcss_as_params_from_props` in
 `src/models/mohr_coulomb_ss/mcss_model.f90`), but the corner-rounding constants A1, A2, B1, B2
-are read independently from `PROPS(15:18)` and default to the θ_T = 29.5° values in
+are read independently from `PROPS(14:17)` and default to the θ_T = 29.5° values in
 `mcss_types.f90`. Changing θ_T alone therefore gives a K(θ) that is no longer C¹-continuous at
 the transition (value and slope mismatch between inner and outer regions).
 

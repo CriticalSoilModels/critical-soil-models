@@ -22,8 +22,9 @@ both the OOP interface and the GPU layer will share.
 
 **Step 2 — Write the OOP interface with math inside**
 
-Implement the five deferred procedures (`yield_fn`, `flow_rule`, `plastic_potential`,
-`update_hardening`, `elastic_stiffness`) directly on the concrete model type. Put the
+Implement the deferred procedures of `csm_model_t` (`yield_fn`, `flow_rule`,
+`plastic_potential`, `update_hardening`, `elastic_stiffness`, `hardening_modulus`, `snapshot`,
+`restore`, `state_names`) directly on the concrete model type. Put the
 full constitutive math here. This keeps the physics readable and co-located with the
 type definition during the development phase.
 
@@ -230,32 +231,31 @@ end subroutine
 
 ## Layer 4: UMAT Wrapper (thin)
 
-The UMAT is the only place that knows about PROPS indexing, STATEV layout, and solver
-conventions. Everything below this layer uses named fields and internal conventions.
+The UMAT is the only layer that sees the solver arrays and conventions. PROPS indexing and
+the STATEV layout are written once, in the pure conversions of `*_functions.f90`
+(`mcss_params_from_props`, `mcss_iparams_from_props`, `mcss_state_from_statev`,
+`mcss_statev_from_state`); the UMAT calls their class-layer wrappers. Everything below this
+layer uses named fields and internal conventions. Sketch of `umat_mcss`:
 
 ```fortran
-subroutine umat_mc_strain_softening(STRESS, STATEV, DDSDDE, ..., PROPS, ...)
+subroutine umat_mcss(STRESS, STATEV, DDSDDE, ..., PROPS, ...)
 
-  ! 1. Unpack — positional indexing lives only here
-  model = mcss_from_props(PROPS)       ! params
+  ! 1. Unpack (layouts: mcss_functions.f90, "PROPS / STATEV")
+  model = mcss_from_props(PROPS)       ! params + integrator settings
   call mcss_load_state(model, STATEV)  ! state
 
-  ! 2. Translate to internal convention
-  sig  = to_internal(STRESS, ANURA3D_ORDER)
-  deps = to_internal(DSTRAN, ANURA3D_ORDER)
+  ! 2. Inflate to 6 components (Abaqus order is the internal order: no reordering)
+  sig6 = inflate(STRESS(1:NTENS), ptype)
 
-  ! 3. Integrate (choice of integrator is a parameter)
-  call euler_substep(model, sig, deps, ftol=PROPS(11), stol=1e-4_dp)
-  ! or: call cutting_plane(model, sig, dstran, ...)
+  ! 3. Integrate; the integrator comes from the CMNAME suffix
+  call integrate_stress(model, sig6, dstran6, method=integrator_name(CMNAME), iparams=iparams)
 
-  ! 4. Translate back
-  STRESS = from_internal(sig, ANURA3D_ORDER)
-
-  ! 5. Pack state
+  ! 4. Deflate and pack state
+  STRESS(1:NTENS) = deflate(sig6, ptype)
   call mcss_save_state(model, STATEV)
 
-  ! 6. Tangent stiffness
-  DDSDDE = deflate_stiffness(model%elastic_stiffness(), ptype)
+  ! 5. Tangent stiffness (elastic for now; elastoplastic_tangent exists, see the theory manual)
+  DDSDDE(1:NTENS, 1:NTENS) = deflate_stiffness(model%elastic_stiffness(), ptype)
 
 end subroutine
 ```
@@ -367,10 +367,12 @@ Each model directory contains exactly three files:
 - `*_model.f90` — defines `*_params_t` and `*_state_t` POD structs; extends
   `csm_model_t`; deferred procedures are thin wrappers that delegate to `*_functions.f90`
 - `*_functions.f90` — pure constitutive math (`!$acc routine seq`); takes params and
-  state as explicit arguments; no `class()`; GPU-callable; independently unit-testable;
-  also contains model-specific flat integrators for HPC use
-- `umat_*.f90` — thin wrapper; only place PROPS/STATEV indexing and solver convention
-  translation appear
+  state as explicit arguments; no `class()`; GPU-callable; independently unit-testable.
+  Also the pure PROPS/STATEV conversions (the only place their index layout appears) and
+  the pure one-step initialisation (`mcss_params`, `mcss_initial_state`, `mcss_check_params`).
+  Every user-facing helper has this pure form and a class-layer wrapper in `*_model.f90`.
+- `umat_*.f90` — thin wrapper over the solver arrays and conventions; calls the class-layer
+  PROPS/STATEV wrappers
 
 ---
 
@@ -410,15 +412,20 @@ Users construct a model, load state, and call integrators themselves. No UMAT in
 Suitable for test drivers, calibration tools, and custom solvers.
 
 ```fortran
-use critical_soil_models, only: mcss_model_t, mcss_from_props, &
-                                 mcss_load_state, mcss_save_state, &
-                                 euler_substep
+use critical_soil_models, only: mcss_model_t, mcss_model, integrator_params_t, &
+                                 integrate_stress, INTEGRATION_EULER
 
 type(mcss_model_t) :: model
-model = mcss_from_props(props)
-call mcss_load_state(model, statev)
-call euler_substep(model, sig, deps, ftol=1e-8_dp, stol=1e-4_dp)
+model = mcss_model(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                   phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                   factor=100.0_wp)
+call integrate_stress(model, sig, deps, INTEGRATION_EULER, integrator_params_t(ftol=1.0e-8_wp))
 ```
+
+From solver arrays instead: `model = mcss_from_props(props)` and `call mcss_load_state(model, statev)`
+(`mcss_set_params` and `mcss_initial_statev` build `props` and `statev` from labelled inputs).
+Pure equivalents for the functional / GPU path: `mcss_params`, `mcss_initial_state`,
+`mcss_params_from_props`, `mcss_state_from_statev`.
 
 **Level 2 — UMAT wrappers (solver integration)**
 Thin adapters for Abaqus, Anura3D, etc. Call the same model types internally.

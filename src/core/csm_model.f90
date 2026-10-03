@@ -1,6 +1,6 @@
 ! Abstract base type for all constitutive soil models.
 ! Every concrete model (MCSS, NorSand, MC-SR, etc.) extends this type
-! and implements the eight deferred procedures. elastoplastic_tangent is
+! and implements the nine deferred procedures. elastoplastic_tangent is
 ! implemented once here from those procedures; a model may override it.
 
 module mod_csm_model
@@ -8,6 +8,8 @@ module mod_csm_model
    use mod_csm_tangent, only: continuum_tangent
    use stdlib_logger,   only: global_logger
    implicit none
+
+   integer, parameter :: STATE_NAME_LEN = 16   !! Length of each name returned by state_names
 
    ! ---------------------------------------------------------------------------
    ! Abstract base type
@@ -30,6 +32,7 @@ module mod_csm_model
       procedure(snapshot_iface),     deferred :: snapshot
       procedure(restore_iface),      deferred :: restore
       procedure(harden_mod_iface),   deferred :: hardening_modulus
+      procedure(state_names_iface),  deferred :: state_names
       procedure :: elastoplastic_tangent => csm_elastoplastic_tangent
    end type csm_model_t
 
@@ -115,6 +118,16 @@ module mod_csm_model
          real(wp),           intent(in) :: sig(6), dg_by_dsig(6)
          real(wp) :: H
       end function harden_mod_iface
+
+      ! names = model%state_names()
+      ! One name per entry of the array snapshot produces, in the same order, so a
+      ! caller can label state values without knowing the layout (column headers).
+      ! Empty for a model with no state.
+      function state_names_iface(self) result(names)
+         import :: csm_model_t, STATE_NAME_LEN
+         class(csm_model_t), intent(in) :: self
+         character(len=STATE_NAME_LEN), allocatable :: names(:)
+      end function state_names_iface
 
    end interface
 

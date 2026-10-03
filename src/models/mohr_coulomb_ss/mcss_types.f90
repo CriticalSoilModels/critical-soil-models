@@ -8,10 +8,11 @@ module mod_mcss_types
    public :: mcss_params_t, mcss_state_t
    public :: abbo_sloan_params_t
    public :: DEFAULT_AS_PARAMS
+   public :: MCSS_STATE_NAMES
 
    ! ---------------------------------------------------------------------------
    ! Default Abbo & Sloan (1995) smoothing constants — LodeT = 29.5 degrees.
-   ! Override by supplying PROPS(14:19); zero or missing entries use these values.
+   ! Override by supplying PROPS(13:18); zero or missing entries use these values.
    ! ---------------------------------------------------------------------------
    real(wp), parameter :: DEFAULT_LODE_T       = 0.514872129338327_wp  !! Transition Lode angle [rad]
    real(wp), parameter :: DEFAULT_A1           = 7.138654723242414_wp
@@ -38,6 +39,16 @@ module mod_mcss_types
       B2           = DEFAULT_B2,           &
       smooth_coeff = DEFAULT_SMOOTH_COEFF  &
    )
+
+   ! ---------------------------------------------------------------------------
+   ! Names of the state variables, in STATEV / snapshot order (STATEV layout in
+   ! mod_mcss_model). Shear plastic strains are engineering shear (gamma = 2 eps).
+   ! Units: c [kPa], phi and psi [rad], strains [-].
+   ! ---------------------------------------------------------------------------
+   character(len=*), parameter :: MCSS_STATE_NAMES(10) = [character(len=10) :: &
+      "c", "phi", "psi", &
+      "eps_p_11", "eps_p_22", "eps_p_33", "gamma_p_12", "gamma_p_13", "gamma_p_23", &
+      "eps_p_eq"]
 
    type :: mcss_params_t
       real(wp) :: G           !! Shear modulus [kPa]

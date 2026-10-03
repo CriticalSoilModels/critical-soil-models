@@ -8,17 +8,22 @@ module mod_test_public_api_suite
                                    integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
                                    to_internal, from_internal, ANURA3D_ORDER, &
                                    bingham_params_t, bingham_from_props, bingham_update, &
-                                   continuum_tangent
+                                   continuum_tangent, csm_model_t, STATE_NAME_LEN, MCSS_STATE_NAMES, &
+                                   mcss_set_params, mcss_props_names, abbo_sloan_params_t, DEFAULT_AS_PARAMS, &
+                                   mcss_params_t, mcss_state_t, mcss_params_from_props, mcss_iparams_from_props, &
+                                   mcss_state_from_statev, mcss_statev_from_state, MCSS_NPROPS, MCSS_NSTATEV, &
+                                   mcss_model, mcss_params, mcss_initial_state, mcss_check_params, &
+                                   linear_elastic_model
    use ieee_arithmetic, only: ieee_is_finite
    use testdrive,       only: new_unittest, unittest_type, error_type, check
    implicit none
    private
    public :: collect_public_api_suite
 
-   ! MCSS PROPS(1:13): G, nu, c_p, c_r, phi_p, phi_r, psi_p, psi_r [deg], factor,
-   ! (unused), ftol, max_substeps (0 = default), dt_min
-   real(wp), parameter :: MCSS_PROPS(13) = [10000.0_wp, 0.3_wp, 10.0_wp, 2.0_wp, 30.0_wp, 20.0_wp, &
-                                            10.0_wp, 0.0_wp, 100.0_wp, 0.0_wp, 1.0e-8_wp, 0.0_wp, 1.0e-9_wp]
+   ! MCSS PROPS(1:12): G, nu, c_p, c_r, phi_p, phi_r, psi_p, psi_r [deg], factor,
+   ! ftol, max_substeps (0 = default), dt_min
+   real(wp), parameter :: MCSS_PROPS(12) = [10000.0_wp, 0.3_wp, 10.0_wp, 2.0_wp, 30.0_wp, 20.0_wp, &
+                                            10.0_wp, 0.0_wp, 100.0_wp, 1.0e-8_wp, 0.0_wp, 1.0e-9_wp]
    real(wp), parameter :: DEG_TO_RAD = 4.0_wp * atan(1.0_wp) / 180.0_wp
    real(wp), parameter :: F_ON_SURF  = 1.0e-6_wp   !! |F| accepted as "on the surface" [kPa]
 
@@ -33,7 +38,14 @@ contains
          new_unittest("Voigt reorder: Anura3D round trip",    test_voigt_reorder),      &
          new_unittest("Bingham via bingham_update",           test_bingham),            &
          new_unittest("tangent: method and continuum_tangent", test_tangent),           &
-         new_unittest("MCSS initial STATEV from labelled inputs", test_mcss_initial_statev) &
+         new_unittest("MCSS initial STATEV from labelled inputs", test_mcss_initial_statev), &
+         new_unittest("state_names labels each snapshot entry",  test_state_names),        &
+         new_unittest("MCSS PROPS from labelled inputs",         test_mcss_set_params),    &
+         new_unittest("MCSS PROPS names",                        test_mcss_props_names),   &
+         new_unittest("MCSS functional and class layers agree",  test_mcss_functional),    &
+         new_unittest("one-step mcss_model = four-step setup",   test_mcss_one_step),      &
+         new_unittest("mcss_check_params flags bad parameters",  test_mcss_check_params),  &
+         new_unittest("one-step linear_elastic_model",           test_le_one_step)         &
       ]
    end subroutine collect_public_api_suite
 
@@ -182,5 +194,184 @@ contains
       call check(error, model%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]) < 0.0_wp, &
                  .true., more="isotropic state not inside the peak surface")
    end subroutine test_mcss_initial_statev
+
+   subroutine test_state_names(error)
+      !! Through class(csm_model_t): one name per snapshot entry. MCSS names are the
+      !! STATEV layout; linear elastic has none.
+      type(error_type), allocatable, intent(out) :: error
+
+      class(csm_model_t), allocatable :: model
+      character(len=STATE_NAME_LEN), allocatable :: names(:)
+      real(wp), allocatable :: values(:)
+
+      allocate(model, source=mcss_from_props(MCSS_PROPS))
+      names = model%state_names()
+      call model%snapshot(values)
+      call check(error, size(names), size(values), more="MCSS: names and snapshot differ in size")
+      if (allocated(error)) return
+      call check(error, all(names == MCSS_STATE_NAMES) .and. names(2) == "phi" .and. &
+                 names(7) == "gamma_p_12" .and. names(10) == "eps_p_eq", .true., &
+                 more="MCSS: unexpected state names")
+      if (allocated(error)) return
+
+      deallocate(model)
+      allocate(model, source=le_from_props([10000.0_wp, 0.25_wp]))
+      names = model%state_names()
+      call model%snapshot(values)
+      call check(error, size(names) == 0 .and. size(values) == 0, .true., &
+                 more="linear elastic: expected no state names")
+   end subroutine test_state_names
+
+   subroutine test_mcss_set_params(error)
+      !! Labelled inputs reproduce the hand-written MCSS_PROPS (defaults for the optional
+      !! entries), and explicit Abbo-Sloan constants reach the model through PROPS(13:18).
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t)        :: model
+      type(abbo_sloan_params_t) :: asp
+      real(wp) :: props(18)
+
+      props = mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                              phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                              factor=100.0_wp)
+      call check(error, all(props(1:12) == MCSS_PROPS) .and. all(props(13:18) == 0.0_wp), .true., &
+                 more="mcss_set_params defaults /= MCSS_PROPS")
+      if (allocated(error)) return
+
+      model = mcss_from_props(props)
+      call check(error, abs(model%params%phi_peak - 30.0_wp * DEG_TO_RAD) < 1.0e-14_wp .and. &
+                 model%params%as_params%lode_t == DEFAULT_AS_PARAMS%lode_t, .true., &
+                 more="mcss_from_props(mcss_set_params(...)): wrong phi_peak or Abbo-Sloan defaults")
+      if (allocated(error)) return
+
+      asp = DEFAULT_AS_PARAMS
+      asp%smooth_coeff = 0.001_wp
+      props = mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                              phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                              factor=100.0_wp, yield_tol=1.0e-6_wp, max_substeps=500, as_params=asp)
+      model = mcss_from_props(props)
+      call check(error, model%yield_tol == 1.0e-6_wp .and. model%max_substeps == 500 .and. &
+                 model%params%as_params%smooth_coeff == 0.001_wp .and. &
+                 model%params%as_params%A1 == DEFAULT_AS_PARAMS%A1, .true., &
+                 more="mcss_set_params optional inputs not passed through PROPS")
+   end subroutine test_mcss_set_params
+
+   subroutine test_mcss_props_names(error)
+      type(error_type), allocatable, intent(out) :: error
+      character(len=:), allocatable :: names(:)
+
+      names = mcss_props_names()
+      call check(error, size(names) == 18 .and. names(1) == "G" .and. names(5) == "phi_peak" .and. &
+                 names(10) == "yield_tol" .and. names(18) == "smooth_coeff", .true., &
+                 more="mcss_props_names: unexpected names")
+   end subroutine test_mcss_props_names
+
+   subroutine test_mcss_functional(error)
+      !! The pure conversions (no model) give the same params, integrator settings and
+      !! state as the class-layer wrappers, and STATEV -> state -> STATEV is exact.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t)        :: model
+      type(mcss_params_t)       :: params
+      type(mcss_state_t)        :: state
+      type(integrator_params_t) :: iparams
+      real(wp) :: props(MCSS_NPROPS), statev(MCSS_NSTATEV), statev_model(MCSS_NSTATEV)
+
+      props  = mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                               phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                               factor=100.0_wp, max_substeps=500)
+      statev = mcss_initial_statev(c_peak=10.0_wp, phi_peak=30.0_wp, psi_peak=10.0_wp)
+      statev(4:10) = [1.0e-3_wp, -2.0e-3_wp, 1.0e-3_wp, 4.0e-3_wp, 0.0_wp, 0.0_wp, 5.0e-3_wp]
+
+      ! Functional path: plain data only
+      params  = mcss_params_from_props(props)
+      iparams = mcss_iparams_from_props(props)
+      state   = mcss_state_from_statev(statev)
+
+      ! Class layer
+      model = mcss_from_props(props)
+      call mcss_load_state(model, statev)
+      call mcss_save_state(model, statev_model)
+
+      call check(error, params%G == model%params%G .and. params%phi_res == model%params%phi_res .and. &
+                 params%factor == model%params%factor .and. &
+                 params%as_params%A1 == model%params%as_params%A1, .true., &
+                 more="mcss_params_from_props /= mcss_from_props params")
+      if (allocated(error)) return
+      call check(error, iparams%ftol == model%yield_tol .and. iparams%max_substeps == 500 .and. &
+                 iparams%dt_min == model%dt_min, .true., &
+                 more="mcss_iparams_from_props /= mcss_from_props integrator settings")
+      if (allocated(error)) return
+      call check(error, all(mcss_statev_from_state(state) == statev) .and. all(statev_model == statev) &
+                 .and. state%eps_p_eq == model%state%eps_p_eq, .true., &
+                 more="STATEV round trip differs between layers")
+   end subroutine test_mcss_functional
+
+   subroutine test_mcss_one_step(error)
+      !! mcss_model(...) gives the same model as set_params -> from_props -> initial_statev
+      !! -> load_state, and the pure mcss_params / mcss_initial_state the same params and state.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_model_t)        :: one, four
+      type(abbo_sloan_params_t) :: asp
+      real(wp) :: statev_one(MCSS_NSTATEV), statev_four(MCSS_NSTATEV)
+
+      asp = DEFAULT_AS_PARAMS
+      asp%smooth_coeff = 0.001_wp
+      one  = mcss_model(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, phi_peak=30.0_wp, &
+                        phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, factor=100.0_wp, as_params=asp)
+      four = mcss_from_props(mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                                             phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, &
+                                             psi_res=0.0_wp, factor=100.0_wp, as_params=asp))
+      call mcss_load_state(four, mcss_initial_statev(c_peak=10.0_wp, phi_peak=30.0_wp, psi_peak=10.0_wp))
+      call mcss_save_state(one, statev_one)
+      call mcss_save_state(four, statev_four)
+
+      call check(error, all(statev_one == statev_four), .true., more="one-step state /= four-step state")
+      if (allocated(error)) return
+      call check(error, one%params%G == four%params%G .and. one%params%nu == four%params%nu .and. &
+                 one%params%c_res == four%params%c_res .and. one%params%phi_peak == four%params%phi_peak .and. &
+                 one%params%psi_res == four%params%psi_res .and. one%params%factor == four%params%factor .and. &
+                 one%params%as_params%smooth_coeff == 0.001_wp .and. &
+                 one%params%as_params%B2 == four%params%as_params%B2, .true., &
+                 more="one-step params /= four-step params")
+      if (allocated(error)) return
+      call check(error, all(mcss_statev_from_state(mcss_initial_state(one%params)) == statev_one), .true., &
+                 more="mcss_initial_state /= state of mcss_model")
+      if (allocated(error)) return
+      call check(error, one%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]) < 0.0_wp, &
+                 .true., more="one-step model: isotropic p = -100 kPa not inside the surface")
+   end subroutine test_mcss_one_step
+
+   subroutine test_mcss_check_params(error)
+      type(error_type), allocatable, intent(out) :: error
+      type(mcss_params_t) :: good, bad
+
+      good = mcss_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, phi_peak=30.0_wp, &
+                         phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, factor=100.0_wp)
+      call check(error, len(mcss_check_params(good)) == 0, .true., more="valid parameters rejected: " // &
+                 mcss_check_params(good))
+      if (allocated(error)) return
+
+      bad = good;  bad%c_res = 20.0_wp
+      call check(error, index(mcss_check_params(bad), "c_res") > 0, .true., more="c_res > c_peak not flagged")
+      if (allocated(error)) return
+      bad = good;  bad%nu = 0.5_wp
+      call check(error, index(mcss_check_params(bad), "nu") > 0, .true., more="nu = 0.5 not flagged")
+      if (allocated(error)) return
+      bad = good;  bad%as_params%lode_t = 25.0_wp   ! degrees by mistake
+      call check(error, index(mcss_check_params(bad), "lode_t") > 0, .true., &
+                 more="lode_t in degrees not flagged")
+   end subroutine test_mcss_check_params
+
+   subroutine test_le_one_step(error)
+      type(error_type), allocatable, intent(out) :: error
+      type(linear_elastic_model_t) :: one, props_model
+
+      one         = linear_elastic_model(G=10000.0_wp, nu=0.25_wp)
+      props_model = le_from_props([10000.0_wp, 0.25_wp])
+      call check(error, all(one%elastic_stiffness() == props_model%elastic_stiffness()), .true., &
+                 more="linear_elastic_model /= le_from_props")
+   end subroutine test_le_one_step
 
 end module mod_test_public_api_suite

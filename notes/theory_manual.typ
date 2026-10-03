@@ -93,10 +93,10 @@ every field has a default:
 #table(
   columns: (auto, auto, 1fr),
   table.header([*Field*], [*Default*], [*Meaning*]),
-  [`ftol`], [$10^(-8)$], [yield surface tolerance (MCSS: `PROPS(11)`)],
+  [`ftol`], [$10^(-8)$], [yield surface tolerance (MCSS: `PROPS(10)`)],
   [`stol`], [$10^(-4)$], [relative stress error tolerance per substep],
-  [`dt_min`], [$10^(-9)$], [smallest pseudo-time substep (MCSS: `PROPS(13)`)],
-  [`max_substeps`], [1000], [substep *attempts*, accepted + rejected, before `error stop` (MCSS: `PROPS(12)`, 0 = default)],
+  [`dt_min`], [$10^(-9)$], [smallest pseudo-time substep (MCSS: `PROPS(12)`)],
+  [`max_substeps`], [1000], [substep *attempts*, accepted + rejected, before `error stop` (MCSS: `PROPS(11)`, 0 = default)],
   [`max_growth`], [2], [largest substep growth factor after an accepted step],
   [`max_drift_iters`], [100], [drift-correction iterations before `error stop`],
   [`max_intersection_iters`], [1000], [Pegasus iterations for the elastic–plastic split before `error stop` (legacy value)],
@@ -136,7 +136,7 @@ $bold(D)^"ep"$ converges faster than with $bold(D)^e$ but not quadratically; the
 - `continuum_tangent(stiff_e, n_vec, m_vec, H, stiff_ep, is_singular)`, a pure subroutine on plain arrays
   (#code("src/core/csm_tangent.f90"); GPU path, exported). It does not decide whether the point is plastic.
 - `csm_model_t%elastoplastic_tangent(sig, ftol, stiff_ep)` (#code("src/core/csm_model.f90:123")), a concrete
-  (not deferred) binding written once from the eight deferred procedures; a model may override it.
+  (not deferred) binding written once from the deferred procedures; a model may override it.
   Elastic if $F(bold(sigma)) < -"ftol"$ (line 139); otherwise @D-ep. A subroutine, not a function, because it logs.
 - Per-model pure wrapper for the GPU path: `mcss_continuum_tangent` (#code("mcss_functions.f90:233")). Linear
   elastic has none (always elastic).
@@ -324,7 +324,7 @@ paper states consistency is restored at a quadratic rate (Fig. 2). Only first de
 === Departures from the paper
 
 - *Absolute tolerance.* The paper stops at $|phi^((i+1))| <= "TOL" |phi^((0))|$ (Table I, step v). Here $|F| < "ftol"$,
-  the same absolute yield tolerance as the Euler integrator (`PROPS(11)` for MCSS).
+  the same absolute yield tolerance as the Euler integrator (`PROPS(10)` for MCSS).
 - *Linear stress update.* The paper evaluates $bold(sigma) = bold(sigma)(bold(epsilon)^e, bold(q))$ from a possibly nonlinear elastic law;
   here the update is $bold(sigma) arrow.l bold(sigma) - Delta lambda bold(D)^e bold(m)$ with $bold(D)^e$ re-evaluated at each iterate. Identical for constant $bold(D)^e$ (MCSS).
 - *Failure modes, not addressed in the paper:* denominator $<= 0$ (softening exceeds the elastic
@@ -423,8 +423,11 @@ fixed flow direction). Decided 2026-09-27. The same list is in the header of #co
        [Abaqus order $[11, 22, 33, 12, 13, 23]$, no reordering in the wrapper],
        [One convention for all models; other solvers convert with the exported helpers. See @sec-conventions.],
   [5], [`PROPS(12)`: retry limit *within one* substep],
-       [`PROPS(12)`: *total* substep attempts per increment (accepted + rejected); 0 = default 1000],
+       [`PROPS(11)` (legacy slot 12, see \#7): *total* substep attempts per increment (accepted + rejected); 0 = default 1000],
        [A per-increment cap is what stops a stuck integration. Legacy values (e.g. 10) are far too small; use 0. See @sec-substep.],
+  [7], [`PROPS(10)` selects the integrator (0 Euler, 1 Ortiz–Simo); 13 required entries],
+       [No integrator entry: the CMNAME suffix selects it. Legacy `PROPS(11:13)` are `PROPS(10:12)`; Abbo–Sloan constants `PROPS(13:18)`; 12 required entries],
+       [The slot was dead once the CMNAME suffix chose the integrator (2026-10-02). Legacy decks must be renumbered, not only edited for \#5. Build `PROPS` with `mcss_set_params`; `mcss_props_names` labels it.],
 )
 
 == Yield function and plastic potential
@@ -444,7 +447,7 @@ $ K = cases(
 ) $ <K>
 $A_1, A_2, B_1, B_2$ depend only on $theta_T$, so they are constants for differentiation. Defaults are the
 $theta_T = 29.5 degree$ values (legacy hard-codes these; its $25 degree$ and $30 degree$ sets are commented out). In the
-new code they are fields of `abbo_sloan_params_t` (#code("mcss_types.f90")), overridable via `PROPS(14:19)`.
+new code they are fields of `abbo_sloan_params_t` (#code("mcss_types.f90")), overridable via `PROPS(13:18)`.
 Open item: derive $A_1 dots B_2$ from $theta_T$ instead of setting them independently (`TODO.md`).
 
 *Tip smoothing* (#code("calc_a_smooth"), #code("mcss_functions.f90:262")), with $s$ = `smooth_coeff` (default $0.0005$);
@@ -603,10 +606,52 @@ compressive range.
   [4–9], [$bold(epsilon)^p$], [total plastic strain, Voigt (output only; does not drive softening)], [drives softening],
   [10], [$epsilon_q^p$], [accumulated equivalent plastic strain, drives softening], [—],
 )
-Layout defined only in `mcss_load_state` / `mcss_save_state` (#code("mcss_model.f90")). Legacy
+Layout defined only in the pure conversions `mcss_state_from_statev` / `mcss_statev_from_state`
+(#code("mcss_functions.f90"), section "PROPS / STATEV"); `mcss_load_state` / `mcss_save_state` and
+`snapshot` / `restore` (#code("mcss_model.f90")) wrap them. Legacy
 initialises the state to peak values at `KSTEP = 1`, `KINC = 1`; here the caller does, with
 `mcss_initial_statev(c_peak, phi_peak, psi_peak)` (peak values as in `PROPS(3)`, `PROPS(5)`, `PROPS(7)`,
 angles in degrees). `STATEV = 0` gives NaN stress.
+
+*Names.* `model%state_names()` (deferred in `csm_model_t`, #code("src/core/csm_model.f90")) returns one name per
+entry of `snapshot`, in the same order, so a driver can label state output without knowing the layout:
+`names = model%state_names()` and `call model%snapshot(values)` give column headers and one row. For
+MCSS the names are the plain-data constant `MCSS_STATE_NAMES` (#code("mcss_types.f90")), which is also the
+`STATEV` layout: `c`, `phi`, `psi`, `eps_p_11`, `eps_p_22`, `eps_p_33`, `gamma_p_12`, `gamma_p_13`, `gamma_p_23`,
+`eps_p_eq` (shear slots are engineering shear, $gamma = 2 epsilon$; units as in the table). Linear elastic returns
+an empty list; Bingham has no state.
+
+== One-step initialisation #tested <sec-mcss-init>
+
+Implemented 2026-10-02 (proposed the same day). Before, a model took four calls and the peak strength was
+entered twice (`mcss_set_params` $->$ `mcss_from_props` $->$ `mcss_initial_statev` $->$ `mcss_load_state`), with
+nothing tying the state's $c, phi, psi$ to the parameters. Now one labelled call per layer, and the state is
+derived from the parameters:
+#table(
+  columns: (auto, 1fr),
+  table.header([*Layer*], [*Call*]),
+  [OOP], [`model = mcss_model(G=..., nu=..., c_peak=..., c_res=..., phi_peak=..., phi_res=..., psi_peak=..., psi_res=..., factor=... [, as_params])` (#code("mcss_model.f90"))],
+  [pure], [`params = mcss_params(...)` (same inputs); `state = mcss_initial_state(params)`; `message = mcss_check_params(params)` (#code("mcss_functions.f90"))],
+)
+Inputs in PROPS units (angles in degrees); `as_params` defaults to `DEFAULT_AS_PARAMS` and is given whole.
+- *Virgin state only.* `mcss_initial_state` returns the peak state with zero plastic strain. A pre-softened
+  start is not supported (not needed; set `STATEV` directly if ever wanted).
+- *Validation.* `mcss_check_params` is pure and returns an empty string or the first problem: $G > 0$;
+  $-1 < nu < 0.5$; $0 <= c_r <= c_p$; $0 <= phi_r <= phi_p < 90 degree$; $c_p > 0$ or $phi_p > 0$; $|psi| < 90 degree$;
+  `factor` $>= 0$; $0 < theta_T < 30 degree$ (catches $theta_T$ given in degrees); `smooth_coeff` $>= 0$. `mcss_model`
+  stops with the message. `mcss_from_props` does not call it yet (bug log, PROPS validation).
+- *No integrator settings.* `yield_tol`, `max_substeps`, `dt_min` on `mcss_model_t` are read only by `umat_mcss`
+  (#code("umat_mcss.f90:67")); `mcss_model` sets them to `DEFAULT_INTEGRATOR_PARAMS`, and other callers pass
+  `integrator_params_t` to `integrate_stress` (@ch-principles). Removing the three fields from the type is a
+  separate, undecided step.
+- `mcss_params_from_props` now calls `mcss_params`, so the degree conversion is written once.
+- *Linear elastic:* `linear_elastic_model(G=..., nu=...)` with `le_check_params`. Bingham has plain data only
+  (`bingham_params_t` constructor). No generic base-type initialiser: each model's parameters differ; the
+  constructor-function form matches `ed_csm_model` in element-driver.
+
+*Evidence* (`test_public_api_suite`): `mcss_model(...)` equals the four-step setup in every parameter and
+state entry; `mcss_initial_state` equals its state; `mcss_check_params` passes valid inputs and names
+$c_r > c_p$, $nu = 0.5$ and $theta_T = 25$ (degrees by mistake); `linear_elastic_model` equals `le_from_props`.
 
 == Legacy stress integration schemes <sec-legacy-integration>
 
@@ -999,6 +1044,11 @@ the decision or fixes the bug. Details stay in the section referenced.
   [10-01], [Singular denominator ($<= 10^(-10) |bold(n) dot bold(D)^e bold(m)|$): return $bold(D)^e$, `is_singular` from the pure function, warning logged by the method], [Newton can continue; pure layer stays I/O-free], [@sec-tangent], [`7784ca1`],
   [10-01], [element-driver `csm_update` returns `elastoplastic_tangent` (its milestone 6, I8); pending, see the snap-back bug], [Newton was slow with $bold(D)^e$ under plasticity], [@sec-tangent], [—],
   [10-02], [`mcss_initial_statev(c_peak, phi_peak, psi_peak)`: virgin `STATEV(1:10)` from the labelled peak inputs, angles in degrees as in `PROPS`, stored in radians; exported], [Solver default `STATEV = 0` gives NaN; the radian/degree split between `STATEV` and `PROPS` is easy to get wrong], [@sec-statev], [`7784ca1`],
+  [10-02], [`state_names()` deferred in `csm_model_t`: one name per `snapshot` entry, same order (`STATE_NAME_LEN` = 16); MCSS names in the plain-data `MCSS_STATE_NAMES` (= `STATEV` layout, engineering shear named `gamma_p_ij`); linear elastic empty], [Lets a driver (element-driver) label state output, a poor man's dataframe; deferred because the layout is model-specific, like `snapshot`], [@sec-statev], [—],
+  [10-02], [`mcss_set_params(G, nu, c_peak, ..., factor, [yield_tol, max_substeps, dt_min, as_params])` returns `PROPS(1:18)` from labelled inputs (PROPS units, angles in degrees; Abbo–Sloan constants only as a whole `abbo_sloan_params_t`); `mcss_props_names()` returns the 18 names in PROPS order], [Build and label PROPS without counting indices; the six smoothing constants must stay consistent (bug: $theta_T$ alone)], [@sec-departures], [—],
+  [10-02], [`PROPS` shrunk from 19 to 18: the unused integrator slot 10 removed, entries 11--19 moved down by one (departure 7)], [Dead slot since the CMNAME suffix selects the integrator; renumbering is cheapest before external input decks exist], [@sec-departures], [—],
+  [10-02], [PROPS/STATEV conversions are pure functions on plain data in `mcss_functions.f90` (`mcss_params_from_props`, `mcss_iparams_from_props`, `mcss_state_from_statev`, `mcss_statev_from_state`, `mcss_set_params`, `mcss_props_names`, `mcss_initial_statev`; layouts documented there); `mcss_from_props`, `mcss_load_state`, `mcss_save_state`, `snapshot`, `restore` wrap them; all exported], [Every helper has a pure functional form and an OOP wrapper, so the GPU path needs no class layer (@ch-principles); one place for the index layout], [@sec-statev], [—],
+  [10-02], [One-step initialisation: `mcss_model(...)` (OOP) and `mcss_params` + `mcss_initial_state` (pure) from labelled inputs; `mcss_check_params` validates, `mcss_model` stops on a bad value; virgin state only; no integrator settings as inputs; `linear_elastic_model(G, nu)` + `le_check_params`], [Enter every parameter once; the state follows from the parameters, so `STATEV = 0` cannot happen on this path. Pre-softened starts not needed (user, 2026-10-02). Name `mcss_model`, not an overloaded `mcss_model_t(...)` constructor], [@sec-mcss-init], [—],
   [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [`0e7e5ad`, csm-tensors `1d18c36`],
 )
 
@@ -1026,8 +1076,8 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [10-01], [element-driver + continuum tangent], [MCSS drained triaxial at 200 kPa fails at the snap-back (increment 166) with $bold(D)^"ep"$ for both integrators; passes with $bold(D)^e$. Post-peak Newton bimodal (3 or 35--45 iterations)], [open], [—],
   [10-02], [`umat_mcss` (#code("umat_mcss.f90:71"))], [`STATEV` is used as given: with the solver's default `STATEV = 0` ($c = phi = psi = 0$) the first shear increment returns NaN stress and state (probe, 3D, $gamma = 10^(-4)$ from $p = -100$ kPa). The user must initialise `STATEV(1:3)` to the peak values in radians; nothing checks it. Legacy initialised them on the first increment. Helper added 10-02: `mcss_initial_statev` (the UMAT still does not initialise)], [open], [—],
   [10-02], [`euler_step` (#code("euler_substep.f90:158")) + `correct_drift`], [No guard on $bold(n) dot bold(D)^e bold(m) - H <= 0$: with softening steeper than the elastic response, $d lambda < 0$ is clamped to 0 and the normal drift correction projects the stress back, so the stress stays on the *peak* surface with $epsilon_q^p = 0$ and no softening, silently (probe: `factor` $= 10^6$, $H = 1.5 times 10^7$ vs $1.2 times 10^4$; after 200 shear increments $c = c_p$, $|F| = 2 times 10^(-11)$). A zero denominator divides by zero. The cutting plane `error stop`s on the same condition], [open], [—],
-  [10-02], [`mcss_as_params_from_props` (#code("mcss_model.f90:123"))], [Each of `PROPS(14:19)` is overridden independently: setting $theta_T$ alone keeps $A_1 dots B_2$ derived for $29.5 degree$, so $K$ jumps at $theta_T$ (probe, $phi = 30 degree$, $theta_T = 25 degree$: inner $K = 0.784$, outer $1.048$). `PROPS(14)` is in radians while `PROPS(5:8)` are in degrees. See the open item on deriving $A_1 dots B_2$], [open], [—],
-  [10-02], [`mcss_from_props` (#code("mcss_model.f90:114"))], [No validation of `PROPS`: `PROPS(11)` $= 0$ (yield tolerance) ends the first plastic increment with `error stop` in Pegasus (probe); `PROPS(13)` $= 0$ is not defaulted; `NPROPS < 13` reads out of bounds. `PROPS(12)` $= 0$ is the only defaulted entry], [open], [—],
+  [10-02], [`mcss_as_params_from_props` (#code("mcss_functions.f90:314"))], [Each of `PROPS(13:18)` (was `14:19` before departure 7) is overridden independently: setting $theta_T$ alone keeps $A_1 dots B_2$ derived for $29.5 degree$, so $K$ jumps at $theta_T$ (probe, $phi = 30 degree$, $theta_T = 25 degree$: inner $K = 0.784$, outer $1.048$). `PROPS(13)` is in radians while `PROPS(5:8)` are in degrees. `mcss_set_params` takes the six constants together (`as_params`), which avoids this when PROPS is built with it. See the open item on deriving $A_1 dots B_2$], [open], [—],
+  [10-02], [`mcss_params_from_props`, `mcss_iparams_from_props` (#code("mcss_functions.f90:289"), line 307)], [No validation of `PROPS` (indices after departure 7): `PROPS(10)` $= 0$ (yield tolerance) ends the first plastic increment with `error stop` in Pegasus (probe); `PROPS(12)` $= 0$ is not defaulted; `NPROPS < 12` reads out of bounds. `PROPS(11)` $= 0$ is the only defaulted entry. A legacy-layout deck (13 entries) is not detected and is read shifted by one. `mcss_check_params` (@sec-mcss-init) checks the material parameters but is not yet called from `mcss_from_props`], [open], [—],
   [10-02], [`euler_substep` error estimate (#code("euler_substep.f90:106"))], [Relative error uses the stress only; the internal variables ($c, phi, psi$ through $epsilon_q^p$) are not in the estimate, whereas Sloan et al. (2001) take the larger of the stress and hardening-parameter errors. Under fast softening the state error is uncontrolled (not measured)], [open (accuracy)], [—],
   [10-02], [`euler_substep` (#code("euler_substep.f90:60"))], [`stiff_e` is evaluated once per increment and reused in every substep and drift correction, contradicting the `elastic_stiffness` interface comment ("uses current state"). Correct for MCSS (constant $G, nu$); wrong for pressure-dependent elasticity (NorSand)], [latent], [—],
   [10-02], [`calc_a_smooth` (#code("mcss_functions.f90:285"))], [$a = s c cot(phi)$ with an exact-zero branch $a = s c$: $a sin phi -> s c$ as $phi -> 0$ but is $0$ at $phi = 0$, so the potential loses its apex smoothing exactly when $psi = 0$ (e.g. $psi_p = psi_r = 0$). Computing $a sin phi = s c cos phi$ directly avoids the branch. Minor], [open], [—],

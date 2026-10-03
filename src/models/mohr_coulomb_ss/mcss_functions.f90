@@ -8,13 +8,14 @@
 ! Default values (LodeT = 29.5 degrees) are in mod_mcss_types as DEFAULT_AS_PARAMS.
 module mod_mcss_functions
    use mod_csm_kinds,          only: wp
-   use mod_mcss_types,         only: mcss_params_t, mcss_state_t, abbo_sloan_params_t
+   use mod_mcss_types,         only: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS
    use mod_elastic_utils,      only: calc_stiffness_GK, calc_K_from_G_nu
    use mod_stress_invariants,  only: calc_sig_inv, calc_J_inv
    use mod_voigt_utils,        only: calc_dev_stress
    use mod_strain_invariants,  only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
    use mod_stress_invar_deriv, only: calc_dp_by_dsig, calc_dJ_by_dsig, calc_dJ3_by_dsig
    use mod_csm_tangent,        only: continuum_tangent
+   use mod_integrator_params,  only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    implicit none
    private
 
@@ -27,11 +28,32 @@ module mod_mcss_functions
    public :: mcss_hardening_modulus
    public :: mcss_continuum_tangent
 
+   ! PROPS / STATEV conversions (index layout lives only here)
+   public :: MCSS_NPROPS, MCSS_NSTATEV
+   public :: mcss_set_params, mcss_props_names, mcss_initial_statev
+   public :: mcss_params_from_props, mcss_iparams_from_props
+   public :: mcss_state_from_statev, mcss_statev_from_state
+
+   ! One-step initialisation (labelled inputs; mcss_model wraps these)
+   public :: mcss_params, mcss_initial_state, mcss_check_params
+
    real(wp), parameter :: INV_SQRT3   = 0.577350269189626_wp   !! 1/sqrt(3)
    real(wp), parameter :: SQRT3_OVER2 = 0.866025403784439_wp   !! sqrt(3)/2
    real(wp), parameter :: ONE_THIRD   = 1.0_wp / 3.0_wp
    real(wp), parameter :: J_TINY      = 1.0e-13_wp             !! Guard against J=0 in derivatives
    real(wp), parameter :: J0          = 0.001_wp               !! Psi interpolation range near J=0
+   real(wp), parameter :: DEG_TO_RAD  = acos(-1.0_wp) / 180.0_wp
+   real(wp), parameter :: HALF_PI     = 0.5_wp * acos(-1.0_wp)
+   real(wp), parameter :: SIXTH_PI    = acos(-1.0_wp) / 6.0_wp
+
+   integer, parameter :: MCSS_NPROPS  = 18  !! Full PROPS length (12 required + 6 Abbo-Sloan)
+   integer, parameter :: MCSS_NSTATEV = 10  !! STATEV length (= MCSS_STATE_NAMES)
+
+   !> PROPS names, in PROPS order (returned by mcss_props_names).
+   character(len=*), parameter :: PROPS_NAMES(MCSS_NPROPS) = [character(len=12) :: &
+      "G", "nu", "c_peak", "c_res", "phi_peak", "phi_res", "psi_peak", "psi_res", "factor", &
+      "yield_tol", "max_substeps", "dt_min", &
+      "lode_t", "A1", "A2", "B1", "B2", "smooth_coeff"]
 
 contains
 
@@ -222,8 +244,261 @@ contains
    end function mcss_elastic_stiffness
 
    ! ===========================================================================
-   ! Private helpers (Abbo & Sloan model-specific)
+   ! PROPS / STATEV: pure conversions between the solver arrays and the plain-data
+   ! params, state and integrator settings. The index layout lives only here; the
+   ! class layer (mod_mcss_model) wraps these.
+   !
+   ! PROPS layout:
+   !   Required (1–12):
+   !    1:  G          shear modulus [kPa]
+   !    2:  nu         Poisson's ratio [-]
+   !    3:  c_peak     peak cohesion [kPa]
+   !    4:  c_res      residual cohesion [kPa]
+   !    5:  phi_peak   peak friction angle [degrees]
+   !    6:  phi_res    residual friction angle [degrees]
+   !    7:  psi_peak   peak dilation angle [degrees]
+   !    8:  psi_res    residual dilation angle [degrees]
+   !    9:  factor     softening rate shape parameter [-]
+   !   10:  yield_tol
+   !   11:  max_substeps  substep attempts (accepted + rejected) per increment before
+   !                      the integrator stops; 0 = DEFAULT_MAX_SUBSTEPS. NOT the legacy
+   !                      meaning (legacy: retries within one substep), see departure 5.
+   !   12:  dt_min
+   !
+   !   Optional Abbo & Sloan smoothing (13–18):
+   !   If omitted or zero, DEFAULT_AS_PARAMS values are used (LodeT = 29.5 deg).
+   !   13:  lode_t       transition Lode angle [rad]
+   !   14:  A1           corner-rounding constant
+   !   15:  A2           corner-rounding constant
+   !   16:  B1           corner-rounding constant
+   !   17:  B2           corner-rounding constant
+   !   18:  smooth_coeff tip smoothing coefficient [-]
+   !
+   !   The integrator is chosen by the CMNAME suffix, not by PROPS (departure 7).
+   !   mcss_set_params builds this array from labelled inputs; mcss_props_names names it.
+   !
+   ! STATEV layout (10 entries; names: MCSS_STATE_NAMES in mod_mcss_types):
+   !   1:   c         current cohesion [kPa]
+   !   2:   phi       current friction angle [rad]
+   !   3:   psi       current dilation angle [rad]
+   !   4-9: eps_p     accumulated plastic strain (Voigt) [-]
+   !   10:  eps_p_eq  accumulated equivalent plastic strain (drives softening) [-]
    ! ===========================================================================
+
+   pure function mcss_params_from_props(props) result(params)
+      !! Material parameters from PROPS (angles converted to radians). PROPS(10:12) are
+      !! integrator settings: mcss_iparams_from_props.
+      real(wp), intent(in) :: props(:)
+      type(mcss_params_t) :: params
+
+      params = mcss_params(G=props(1), nu=props(2), c_peak=props(3), c_res=props(4), &
+                           phi_peak=props(5), phi_res=props(6), psi_peak=props(7), psi_res=props(8), &
+                           factor=props(9), as_params=mcss_as_params_from_props(props))
+   end function mcss_params_from_props
+
+   pure function mcss_iparams_from_props(props) result(iparams)
+      !! Integrator settings from PROPS(10:12); max_substeps = 0 keeps the default.
+      real(wp), intent(in) :: props(:)
+      type(integrator_params_t) :: iparams
+
+      iparams        = DEFAULT_INTEGRATOR_PARAMS
+      iparams%ftol   = props(10)
+      iparams%dt_min = props(12)
+      if (int(props(11)) > 0) iparams%max_substeps = int(props(11))
+   end function mcss_iparams_from_props
+
+   !> Build abbo_sloan_params_t from PROPS(13:18).
+   !> Any entry that is missing (array too short) or zero uses the default value.
+   pure function mcss_as_params_from_props(props) result(asp)
+      real(wp), intent(in) :: props(:)
+      type(abbo_sloan_params_t) :: asp
+
+      asp = DEFAULT_AS_PARAMS   ! start from defaults
+
+      if (size(props) >= 13) then
+         if (props(13) /= 0.0_wp) asp%lode_t       = props(13)
+      end if
+      if (size(props) >= 14) then
+         if (props(14) /= 0.0_wp) asp%A1           = props(14)
+      end if
+      if (size(props) >= 15) then
+         if (props(15) /= 0.0_wp) asp%A2           = props(15)
+      end if
+      if (size(props) >= 16) then
+         if (props(16) /= 0.0_wp) asp%B1           = props(16)
+      end if
+      if (size(props) >= 17) then
+         if (props(17) /= 0.0_wp) asp%B2           = props(17)
+      end if
+      if (size(props) >= 18) then
+         if (props(18) /= 0.0_wp) asp%smooth_coeff = props(18)
+      end if
+   end function mcss_as_params_from_props
+
+   pure function mcss_state_from_statev(statev) result(state)
+      !! State from STATEV (also the snapshot layout).
+      real(wp), intent(in) :: statev(:)
+      type(mcss_state_t) :: state
+
+      state%c        = statev(1)
+      state%phi      = statev(2)
+      state%psi      = statev(3)
+      state%eps_p    = statev(4:9)
+      state%eps_p_eq = statev(10)
+   end function mcss_state_from_statev
+
+   pure function mcss_statev_from_state(state) result(statev)
+      !! STATEV from the state; inverse of mcss_state_from_statev.
+      type(mcss_state_t), intent(in) :: state
+      real(wp) :: statev(MCSS_NSTATEV)
+
+      statev(1)   = state%c
+      statev(2)   = state%phi
+      statev(3)   = state%psi
+      statev(4:9) = state%eps_p
+      statev(10)  = state%eps_p_eq
+   end function mcss_statev_from_state
+
+   pure function mcss_initial_statev(c_peak, phi_peak, psi_peak) result(statev)
+      !! STATEV for a virgin MCSS material point: peak strength, no plastic strain.
+      !! Takes the peak values as the user enters them in PROPS(3), PROPS(5), PROPS(7)
+      !! (angles in degrees) and stores the angles in radians, as mcss_state_from_statev expects.
+      !! The solver's default STATEV = 0 means c = phi = psi = 0, which gives NaN stress,
+      !! so initialise with this (e.g. in SDVINI, or before the first call), e.g.
+      !!    statev = mcss_initial_statev(c_peak=10.0_wp, phi_peak=30.0_wp, psi_peak=10.0_wp)
+      real(wp), intent(in) :: c_peak    !! Peak cohesion [kPa], as PROPS(3)
+      real(wp), intent(in) :: phi_peak  !! Peak friction angle [degrees], as PROPS(5)
+      real(wp), intent(in) :: psi_peak  !! Peak dilation angle [degrees], as PROPS(7)
+      real(wp) :: statev(10)
+
+      statev(1)   = c_peak
+      statev(2)   = phi_peak * DEG_TO_RAD
+      statev(3)   = psi_peak * DEG_TO_RAD
+      statev(4:9) = 0.0_wp   ! plastic strain
+      statev(10)  = 0.0_wp   ! accumulated equivalent plastic strain
+   end function mcss_initial_statev
+
+   pure function mcss_set_params(G, nu, c_peak, c_res, phi_peak, phi_res, psi_peak, psi_res, &
+                                 factor, yield_tol, max_substeps, dt_min, as_params) result(props)
+      !! PROPS(1:18) from labelled inputs, in PROPS units (angles in degrees), e.g.
+      !!    props = mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+      !!                            phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, &
+      !!                            psi_res=0.0_wp, factor=100.0_wp)
+      !!    model = mcss_from_props(props)
+      !! Optional inputs default to DEFAULT_INTEGRATOR_PARAMS (yield_tol, dt_min), 0 for
+      !! max_substeps (integrator default), and DEFAULT_AS_PARAMS (PROPS(13:18) = 0).
+      !! The Abbo-Sloan constants are set together, as one abbo_sloan_params_t, because
+      !! lode_t and A1..B2 must be consistent. Names: mcss_props_names().
+      !! More than six arguments: a keyword builder, the labels are its purpose.
+      real(wp), intent(in) :: G         !! Shear modulus [kPa]
+      real(wp), intent(in) :: nu        !! Poisson's ratio [-]
+      real(wp), intent(in) :: c_peak    !! Peak cohesion [kPa]
+      real(wp), intent(in) :: c_res     !! Residual cohesion [kPa]
+      real(wp), intent(in) :: phi_peak  !! Peak friction angle [degrees]
+      real(wp), intent(in) :: phi_res   !! Residual friction angle [degrees]
+      real(wp), intent(in) :: psi_peak  !! Peak dilation angle [degrees]
+      real(wp), intent(in) :: psi_res   !! Residual dilation angle [degrees]
+      real(wp), intent(in) :: factor    !! Softening rate [-]
+      real(wp), intent(in), optional :: yield_tol     !! Yield surface tolerance [kPa]
+      integer,  intent(in), optional :: max_substeps  !! Substep attempts per increment (0 = default)
+      real(wp), intent(in), optional :: dt_min        !! Minimum pseudo-time substep [-]
+      type(abbo_sloan_params_t), intent(in), optional :: as_params  !! Smoothing constants (lode_t in rad)
+      real(wp) :: props(MCSS_NPROPS)
+
+      props = 0.0_wp
+      props(1:9)  = [G, nu, c_peak, c_res, phi_peak, phi_res, psi_peak, psi_res, factor]
+      props(10)   = DEFAULT_INTEGRATOR_PARAMS%ftol
+      props(12)   = DEFAULT_INTEGRATOR_PARAMS%dt_min
+      if (present(yield_tol))    props(10) = yield_tol
+      if (present(max_substeps)) props(11) = real(max_substeps, wp)
+      if (present(dt_min))       props(12) = dt_min
+      if (present(as_params)) then
+         props(13:18) = [as_params%lode_t, as_params%A1, as_params%A2, &
+                         as_params%B1, as_params%B2, as_params%smooth_coeff]
+      end if
+   end function mcss_set_params
+
+   ! ---------------------------------------------------------------------------
+   ! One-step initialisation: labelled inputs -> params; params -> initial state.
+   ! mcss_model (mod_mcss_model) combines them with mcss_check_params.
+   ! ---------------------------------------------------------------------------
+
+   pure function mcss_params(G, nu, c_peak, c_res, phi_peak, phi_res, psi_peak, psi_res, &
+                             factor, as_params) result(params)
+      !! Material parameters from labelled inputs, in PROPS units (angles in degrees,
+      !! converted to radians here). as_params defaults to DEFAULT_AS_PARAMS.
+      !! More than six arguments: a keyword builder, the labels are its purpose.
+      real(wp), intent(in) :: G         !! Shear modulus [kPa]
+      real(wp), intent(in) :: nu        !! Poisson's ratio [-]
+      real(wp), intent(in) :: c_peak    !! Peak cohesion [kPa]
+      real(wp), intent(in) :: c_res     !! Residual cohesion [kPa]
+      real(wp), intent(in) :: phi_peak  !! Peak friction angle [degrees]
+      real(wp), intent(in) :: phi_res   !! Residual friction angle [degrees]
+      real(wp), intent(in) :: psi_peak  !! Peak dilation angle [degrees]
+      real(wp), intent(in) :: psi_res   !! Residual dilation angle [degrees]
+      real(wp), intent(in) :: factor    !! Softening rate [-]
+      type(abbo_sloan_params_t), intent(in), optional :: as_params  !! Smoothing constants (lode_t in rad)
+      type(mcss_params_t) :: params
+
+      params%G         = G
+      params%nu        = nu
+      params%c_peak    = c_peak
+      params%c_res     = c_res
+      params%phi_peak  = phi_peak * DEG_TO_RAD
+      params%phi_res   = phi_res  * DEG_TO_RAD
+      params%psi_peak  = psi_peak * DEG_TO_RAD
+      params%psi_res   = psi_res  * DEG_TO_RAD
+      params%factor    = factor
+      params%as_params = DEFAULT_AS_PARAMS
+      if (present(as_params)) params%as_params = as_params
+   end function mcss_params
+
+   pure function mcss_initial_state(params) result(state)
+      !! State of a virgin material point: peak strength, no plastic strain.
+      type(mcss_params_t), intent(in) :: params
+      type(mcss_state_t) :: state
+
+      state%c        = params%c_peak
+      state%phi      = params%phi_peak
+      state%psi      = params%psi_peak
+      state%eps_p    = 0.0_wp
+      state%eps_p_eq = 0.0_wp
+   end function mcss_initial_state
+
+   pure function mcss_check_params(params) result(message)
+      !! Empty if the parameters are usable; otherwise what is wrong with the first bad one.
+      !! Pure: the caller decides whether to stop or log (mcss_model stops).
+      type(mcss_params_t), intent(in) :: params
+      character(len=:), allocatable :: message
+
+      message = ""
+      if (.not. params%G > 0.0_wp) then
+         message = "G must be positive"
+      else if (.not. (params%nu > -1.0_wp .and. params%nu < 0.5_wp)) then
+         message = "nu must be in (-1, 0.5)"
+      else if (.not. (params%c_res >= 0.0_wp .and. params%c_res <= params%c_peak)) then
+         message = "cohesion must satisfy 0 <= c_res <= c_peak"
+      else if (.not. (params%phi_res >= 0.0_wp .and. params%phi_res <= params%phi_peak &
+                      .and. params%phi_peak < HALF_PI)) then
+         message = "friction angle must satisfy 0 <= phi_res <= phi_peak < 90 deg"
+      else if (.not. (params%c_peak > 0.0_wp .or. params%phi_peak > 0.0_wp)) then
+         message = "c_peak and phi_peak are both zero: no strength"
+      else if (.not. (abs(params%psi_peak) < HALF_PI .and. abs(params%psi_res) < HALF_PI)) then
+         message = "dilation angles must be within (-90, 90) deg"
+      else if (.not. params%factor >= 0.0_wp) then
+         message = "factor (softening rate) must be >= 0"
+      else if (.not. (params%as_params%lode_t > 0.0_wp .and. params%as_params%lode_t < SIXTH_PI)) then
+         message = "Abbo-Sloan lode_t must be in (0, 30) deg"
+      else if (.not. params%as_params%smooth_coeff >= 0.0_wp) then
+         message = "Abbo-Sloan smooth_coeff must be >= 0"
+      end if
+   end function mcss_check_params
+
+   pure function mcss_props_names() result(names)
+      !! Name of each PROPS entry, in PROPS order (as mcss_set_params writes it).
+      character(len=len(PROPS_NAMES)) :: names(MCSS_NPROPS)
+      names = PROPS_NAMES
+   end function mcss_props_names
 
    ! ---------------------------------------------------------------------------
    ! Continuum elastoplastic tangent at a stress on the yield surface (GPU path;
@@ -245,6 +520,10 @@ contains
                              mcss_hardening_modulus(params, state, sig, m_vec), &
                              stiff_ep, is_singular)
    end subroutine mcss_continuum_tangent
+
+   ! ===========================================================================
+   ! Private helpers (Abbo & Sloan model-specific)
+   ! ===========================================================================
 
    pure function calc_K(asp, lode, s3ta, sin_angle) result(K)
       !! Abbo-Sloan smoothing function K(θ, φ).

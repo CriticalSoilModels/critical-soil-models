@@ -11,13 +11,13 @@
 
 module mod_linear_elastic_model
    use mod_csm_kinds,    only: wp
-   use mod_csm_model,    only: csm_model_t
+   use mod_csm_model,    only: csm_model_t, STATE_NAME_LEN
    use mod_le_types,     only: le_params_t, le_state_t
    use mod_le_functions, only: le_yield_fn, le_flow_rule, le_plastic_potential, &
-                                le_update_hardening, le_elastic_stiffness
+                                le_update_hardening, le_elastic_stiffness, le_check_params
    implicit none
    private
-   public :: linear_elastic_model_t, le_from_props
+   public :: linear_elastic_model_t, linear_elastic_model, le_from_props
 
    type, extends(csm_model_t) :: linear_elastic_model_t
       type(le_params_t) :: params
@@ -31,9 +31,24 @@ module mod_linear_elastic_model
       procedure :: snapshot           => le_snapshot
       procedure :: restore            => le_restore
       procedure :: hardening_modulus  => le_hardening_modulus
+      procedure :: state_names        => le_state_names
    end type linear_elastic_model_t
 
 contains
+
+   function linear_elastic_model(G, nu) result(model)
+      !! One-step initialisation, e.g. model = linear_elastic_model(G=10000.0_wp, nu=0.3_wp).
+      !! Stops with a message if le_check_params rejects the parameters.
+      real(wp), intent(in) :: G    !! Shear modulus [kPa]
+      real(wp), intent(in) :: nu   !! Poisson's ratio [-]
+      type(linear_elastic_model_t) :: model
+
+      character(len=:), allocatable :: message
+
+      model%params = le_params_t(G=G, nu=nu)
+      message = le_check_params(model%params)
+      if (len(message) > 0) error stop "linear_elastic_model: " // message
+   end function linear_elastic_model
 
    function le_from_props(props) result(model)
       real(wp), intent(in) :: props(:)
@@ -93,6 +108,13 @@ contains
       real(wp), allocatable,         intent(out) :: saved(:)
       allocate(saved(0))
    end subroutine le_snapshot
+
+   function le_state_names(self) result(names)
+      !! No state: an empty list, matching the empty snapshot.
+      class(linear_elastic_model_t), intent(in) :: self
+      character(len=STATE_NAME_LEN), allocatable :: names(:)
+      allocate(names(0))
+   end function le_state_names
 
    subroutine le_restore(self, saved)
       !! No state to restore — no-op

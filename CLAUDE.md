@@ -56,7 +56,7 @@ Use `fpm clean` (not `fpm clean --all`) to avoid re-downloading it.
 
 See `ARCHITECTURE.md` for full design notes. Summary:
 
-- `src/core/csm_model.f90` — abstract base type `csm_model_t` with eight deferred procedures and the concrete `elastoplastic_tangent`
+- `src/core/csm_model.f90` — abstract base type `csm_model_t` with nine deferred procedures (including `state_names`, labels for `snapshot`) and the concrete `elastoplastic_tangent`
 - `src/core/csm_tangent.f90` — pure `continuum_tangent` on plain arrays
 - `src/integrators/` — generic stress integrators (Euler substepping, cutting-plane return)
 - `../csm-tensors` (fpm dependency) — invariants and their derivatives, Voigt helpers and conventions, elastic conversions, and the `wp` kind (`mod_csm_kinds`); moved out of `src/` on 2026-09-30
@@ -106,6 +106,15 @@ Models must stay portable to GPU kernels. Full statement: `notes/theory_manual.t
 (like `fortplot`), with an `only` list as everywhere else: `use critical_soil_models, only: ...`. It is `private` by default and re-exports only the
 user-facing names. When adding a model or integrator, export its type, constructor and state helpers
 there and extend `test/test_public_api_suite.f90`, which compiles against that module alone.
+
+Each model provides (MCSS is the reference, `src/models/mohr_coulomb_ss/`):
+- a one-step constructor from labelled inputs, `<model>_model(...)`, built on pure
+  `<model>_params(...)`, `<model>_initial_state(params)` and `<model>_check_params(params)`;
+- PROPS/STATEV conversions as pure functions in `*_functions.f90` (the only place the index layout
+  appears), with class-layer wrappers (`*_from_props`, `*_load_state`, `*_save_state`);
+- names: `state_names` (deferred, labels `snapshot`) and `<model>_props_names()`.
+Every user-facing helper has a pure form on plain data and a class-layer wrapper, so the GPU path
+never needs the class layer.
 
 ### Key Files
 

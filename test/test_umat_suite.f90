@@ -11,10 +11,10 @@ module mod_test_umat_suite
    private
    public :: collect_umat_suite
 
-   ! MCSS PROPS(1:13): G, nu, c_p, c_r, phi_p, phi_r, psi_p, psi_r [deg], factor,
-   ! (unused), ftol, max_substeps (0 = default), dt_min
-   real(wp), parameter :: MCSS_PROPS(13) = [10000.0_wp, 0.3_wp, 10.0_wp, 2.0_wp, 30.0_wp, 20.0_wp, &
-                                            10.0_wp, 0.0_wp, 100.0_wp, 0.0_wp, 1.0e-8_wp, 0.0_wp, 1.0e-9_wp]
+   ! MCSS PROPS(1:12): G, nu, c_p, c_r, phi_p, phi_r, psi_p, psi_r [deg], factor,
+   ! ftol, max_substeps (0 = default), dt_min
+   real(wp), parameter :: MCSS_PROPS(12) = [10000.0_wp, 0.3_wp, 10.0_wp, 2.0_wp, 30.0_wp, 20.0_wp, &
+                                            10.0_wp, 0.0_wp, 100.0_wp, 1.0e-8_wp, 0.0_wp, 1.0e-9_wp]
    real(wp), parameter :: DEG_TO_RAD = 4.0_wp * atan(1.0_wp) / 180.0_wp
 
 contains
@@ -42,7 +42,7 @@ contains
       character(len=80) :: cmname
       real(wp) :: stress(6), statev(10), ddsdde(6,6), sse, spd, scd, rpl, ddsddt(6), drplde(6), drpldt
       real(wp) :: stran(6), dstran(6), time(2), dtime, temp, dtemp, predef(1), dpred(1)
-      real(wp) :: props(13), coords(3), drot(3,3), pnewdt, celent, dfgrd0(3,3), dfgrd1(3,3)
+      real(wp) :: props(12), coords(3), drot(3,3), pnewdt, celent, dfgrd0(3,3), dfgrd1(3,3)
       integer  :: noel, npt, layer, kspt, kstep, kinc
 
       ! Direct reference
@@ -65,7 +65,7 @@ contains
 
       call umat_mcss(stress, statev, ddsdde, sse, spd, scd, rpl, ddsddt, drplde, drpldt, &
                      stran, dstran, time, dtime, temp, dtemp, predef, dpred, cmname,      &
-                     3, 3, 6, 10, props, 13, coords, drot, pnewdt, celent,               &
+                     3, 3, 6, 10, props, 12, coords, drot, pnewdt, celent,               &
                      dfgrd0, dfgrd1, noel, npt, layer, kspt, kstep, kinc)
 
       ! --- the model driven directly with the same vectors
