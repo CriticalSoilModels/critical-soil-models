@@ -60,42 +60,42 @@ contains
 
    ! --- Thin wrappers around pure functions ---
 
-   function le_yield_fn_method(self, sig, state) result(F)
+   pure function le_yield_fn_method(self, sig, state) result(F)
       class(linear_elastic_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: F
       F = le_yield_fn(self%params, NO_STATE, sig)
    end function le_yield_fn_method
 
-   function le_flow_rule_method(self, sig, state) result(dF_by_dsig)
+   pure function le_flow_rule_method(self, sig, state) result(dF_by_dsig)
       class(linear_elastic_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dF_by_dsig(6)
       dF_by_dsig = le_flow_rule(self%params, NO_STATE, sig)
    end function le_flow_rule_method
 
-   function le_plastic_potential_method(self, sig, state) result(dG_by_dsig)
+   pure function le_plastic_potential_method(self, sig, state) result(dG_by_dsig)
       class(linear_elastic_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dG_by_dsig(6)
       dG_by_dsig = le_plastic_potential(self%params, NO_STATE, sig)
    end function le_plastic_potential_method
 
-   subroutine le_update_hardening_method(self, state, deps_p)
+   pure subroutine le_update_hardening_method(self, state, deps_p)
       !! Nothing hardens: there is no state.
       class(linear_elastic_model_t), intent(in) :: self
       real(wp), intent(inout) :: state(:)
       real(wp), intent(in)    :: deps_p(6)
    end subroutine le_update_hardening_method
 
-   function le_elastic_stiffness_method(self, state) result(stiff_e)
+   pure function le_elastic_stiffness_method(self, state) result(stiff_e)
       class(linear_elastic_model_t), intent(in) :: self
       real(wp), intent(in) :: state(:)
       real(wp) :: stiff_e(6,6)
       stiff_e = le_elastic_stiffness(self%params, NO_STATE)
    end function le_elastic_stiffness_method
 
-   function le_hardening_modulus(self, sig, state, dg_by_dsig) result(H)
+   pure function le_hardening_modulus(self, sig, state, dg_by_dsig) result(H)
       !! Perfectly plastic — yield surface never moves, H = 0.
       class(linear_elastic_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:), dg_by_dsig(6)
@@ -109,14 +109,14 @@ contains
       n = 0
    end function le_n_state
 
-   subroutine le_initial_state(self, state)
+   pure subroutine le_initial_state(self, state)
       !! No state: nothing to set.
       class(linear_elastic_model_t), intent(in)  :: self
       real(wp),                      intent(out) :: state(:)
       state = 0.0_wp
    end subroutine le_initial_state
 
-   function le_state_names(self) result(names)
+   pure function le_state_names(self) result(names)
       !! No state: an empty list.
       class(linear_elastic_model_t), intent(in) :: self
       character(len=STATE_NAME_LEN), allocatable :: names(:)

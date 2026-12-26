@@ -36,17 +36,12 @@ fpm clean --all
 
 ### Environment Setup
 ```bash
-conda env create -f environment.yml
-conda activate fpm
+pixi run test             # LFortran
+pixi run test-gfortran    # gfortran
+pixi shell                # to use fpm directly
 ```
-Requires: gfortran, fpm (Fortran Package Manager), fortls, ford. LFortran is optional.
-
-The env sets `FPM_FC=gfortran` (see `variables:` in `environment.yml`), so plain
-`fpm build` / `fpm test` use gfortran, the base compiler. LFortran is under active development
-and no longer required to pass; `fpm test --compiler lfortran` still works for occasional checks
-(its `--realloc-lhs-arrays` flag is applied through `[features]` in `fpm.toml`, LFortran only, and
-`LFORTRAN_LINKER=gcc` is set in the env). `stdlib_linalg` routines such as `solve` and `det`,
-which LFortran cannot link, may be used.
+[pixi](https://pixi.sh) installs everything (`pixi.toml`). Both compilers must pass. LFortran is a development build,
+found by `scripts/activate.sh`; its flags are in `fpm.rsp` (`fpm @lfortran_test`).
 
 `stdlib` is fetched
 automatically as a git dependency on first build and cached in `build/dependencies/`.
@@ -103,7 +98,7 @@ Models must stay portable to GPU kernels. Full statement: `notes/theory_manual.t
 ### Public API
 
 `src/critical-soil-models.f90` defines module `critical_soil_models`, the single module users import
-(like `fortplot`), with an `only` list as everywhere else: `use critical_soil_models, only: ...`. It is `private` by default and re-exports only the
+(like `fplotlib`), with an `only` list as everywhere else: `use critical_soil_models, only: ...`. It is `private` by default and re-exports only the
 user-facing names. When adding a model or integrator, export its type, constructor and state helpers
 there and extend `test/test_public_api_suite.f90`, which compiles against that module alone.
 

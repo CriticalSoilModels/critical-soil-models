@@ -1,6 +1,7 @@
 ! Generic modified Euler integrator with automatic substepping and error control.
 ! Knows nothing about any specific model — calls only the deferred procedures
 ! defined in csm_model_t.
+! Pure: may be called inside do concurrent. A failure is an error stop, which pure procedures may use.
 
 module mod_euler_substep
    use mod_csm_kinds, only: wp
@@ -32,7 +33,7 @@ module mod_euler_substep
 
 contains
 
-   subroutine euler_substep(model, sig, state, deps, iparams)
+   pure subroutine euler_substep(model, sig, state, deps, iparams)
       class(csm_model_t),      intent(in)    :: model
       real(wp),                intent(inout) :: sig(6)    ! updated in place
       real(wp),                intent(inout) :: state(:)  ! state variables, updated in place
@@ -143,7 +144,7 @@ contains
    ! ---------------------------------------------------------------------------
    ! Single explicit Euler stress increment
    ! ---------------------------------------------------------------------------
-   subroutine euler_step(model, sig, state, deps_sub, stiff_e, dsig, deps_p)
+   pure subroutine euler_step(model, sig, state, deps_sub, stiff_e, dsig, deps_p)
       class(csm_model_t), intent(in)  :: model
       real(wp),           intent(in)  :: sig(6), state(:), deps_sub(6), stiff_e(6,6)
       real(wp),           intent(out) :: dsig(6), deps_p(6)
@@ -183,7 +184,7 @@ contains
    ! elastic step is elastic and the rest plastic. Caller guarantees the trial
    ! stress sig + dsig_e is outside the surface.
    ! ---------------------------------------------------------------------------
-   subroutine find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep)
+   pure subroutine find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep)
       class(csm_model_t),        intent(in)  :: model
       real(wp),                  intent(in)  :: sig(6), state(:), deps(6), stiff_e(6,6)
       type(integrator_params_t), intent(in)  :: p
@@ -216,7 +217,7 @@ contains
       alpha_ep = find_reentry(model, sig, state, dsig_e, p)
    end subroutine find_yield_intersection
 
-   function find_reentry(model, sig, state, dsig_e, p) result(alpha_ep)
+   pure function find_reentry(model, sig, state, dsig_e, p) result(alpha_ep)
       !! Path starts on the surface, dips inside, and ends outside. Scan for the
       !! first outside point and the last inside point before it, then Pegasus on
       !! that bracket. If no inside point is resolved after MAX_SCAN_REFINE
@@ -257,7 +258,7 @@ contains
       alpha_ep = 0.0_wp
    end function find_reentry
 
-   function pegasus(model, sig, state, dsig_e, a0_in, F0_in, a1_in, F1_in, p) result(alpha)
+   pure function pegasus(model, sig, state, dsig_e, a0_in, F0_in, a1_in, F1_in, p) result(alpha)
       !! Pegasus root of F(sig + alpha*dsig_e) = 0 on a bracket with F0 < 0 < F1.
       class(csm_model_t),        intent(in) :: model
       real(wp),                  intent(in) :: sig(6), state(:), dsig_e(6)
@@ -295,7 +296,7 @@ contains
    ! not grow. Otherwise normal correction, stress only:
    !    sig -= F n / (n·n)
    ! ---------------------------------------------------------------------------
-   subroutine correct_drift(model, sig, state, stiff_e, p)
+   pure subroutine correct_drift(model, sig, state, stiff_e, p)
       class(csm_model_t),        intent(in)    :: model
       real(wp),                  intent(inout) :: sig(6)
       real(wp),                  intent(inout) :: state(:)

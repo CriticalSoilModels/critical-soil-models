@@ -17,7 +17,6 @@ module mod_cutting_plane
    use mod_csm_kinds,         only: wp
    use mod_csm_model,         only: csm_model_t
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
-   use stdlib_logger,         only: global_logger
    implicit none
    private
 
@@ -25,17 +24,17 @@ module mod_cutting_plane
 
 contains
 
-   subroutine cutting_plane(model, sig, state, deps, iparams)
+   pure subroutine cutting_plane(model, sig, state, deps, iparams, n_reversed)
       class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)    ! updated in place
       real(wp),                  intent(inout)        :: state(:)  ! state variables, updated in place
       real(wp),                  intent(in)           :: deps(6)   ! strain increment (internal convention)
       type(integrator_params_t), intent(in), optional :: iparams
+      integer,                   intent(out), optional :: n_reversed  ! iterations with a negative plastic multiplier
 
       type(integrator_params_t) :: p
       real(wp) :: stiff_e(6,6), n_vec(6), m_vec(6), De_m(6)
       real(wp) :: F, H, denominator, dlambda
-      character(len=200) :: msg
       integer  :: iter
 
       if (present(iparams)) then
@@ -43,6 +42,8 @@ contains
       else
          p = DEFAULT_INTEGRATOR_PARAMS
       end if
+
+      if (present(n_reversed)) n_reversed = 0
 
       ! -----------------------------------------------------------------------
       ! Elastic predictor; an elastic step ends here
@@ -77,13 +78,9 @@ contains
 
          ! Plastic flow running backwards (the iterate overshot inside the
          ! surface). Continue: the state update accumulates damage, and later
-         ! iterations may reverse the overshoot. Logged so it can be studied.
-         if (dlambda < 0.0_wp) then
-            write(msg, '("negative plastic multiplier: iteration ", i0, ", dlambda = ", es12.4, &
-                       &", F = ", es12.4)') iter, dlambda, F
-            call global_logger%log_warning(trim(msg), module="mod_cutting_plane", &
-                                           procedure="cutting_plane")
-         end if
+         ! iterations may reverse the overshoot. Counted, so that the caller can
+         ! report it (integrate_stress logs a warning).
+         if (dlambda < 0.0_wp .and. present(n_reversed)) n_reversed = n_reversed + 1
 
          sig = sig - dlambda * De_m
          call model%update_hardening(state, dlambda * m_vec)

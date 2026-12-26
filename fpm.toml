@@ -24,7 +24,6 @@ csm-tensors = { git = "https://github.com/CriticalSoilModels/csm-tensors.git", r
 # cannot build yet (lfortran issue 18847).
 # To update: in ../fortnum, merge upstream/main into main, push, then change rev here.
 fortnum = { git = "https://github.com/CriticalSoilModels/fortnum.git", rev = "635a012f7310054862c05496fa4f987af0a11011" }
-# fortplot = { git = "https://github.com/krystophny/fortplot" }
 
 # LFortran does not reallocate allocatable arrays on assignment by default
 # (standard F2003 behaviour). gfortran does, and rejects this flag, so it is
@@ -51,7 +50,6 @@ page_dir = "docs/pages"
 display = ["public", "protected"]
 graph = true
 warn = true
-# exclude = "**/fortplot_pdf_text.f90"
 
 [install]
 library = false

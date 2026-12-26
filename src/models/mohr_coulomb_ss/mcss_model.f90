@@ -131,28 +131,28 @@ contains
    ! Thin wrappers around pure functions
    ! ---------------------------------------------------------------------------
 
-   function mcss_yield_fn_method(self, sig, state) result(F)
+   pure function mcss_yield_fn_method(self, sig, state) result(F)
       class(mcss_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: F
       F = mcss_yield_fn(self%params, mcss_state_from_statev(state), sig)
    end function mcss_yield_fn_method
 
-   function mcss_flow_rule_method(self, sig, state) result(dF_by_dsig)
+   pure function mcss_flow_rule_method(self, sig, state) result(dF_by_dsig)
       class(mcss_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dF_by_dsig(6)
       dF_by_dsig = mcss_flow_rule(self%params, mcss_state_from_statev(state), sig)
    end function mcss_flow_rule_method
 
-   function mcss_plastic_potential_method(self, sig, state) result(dG_by_dsig)
+   pure function mcss_plastic_potential_method(self, sig, state) result(dG_by_dsig)
       class(mcss_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dG_by_dsig(6)
       dG_by_dsig = mcss_plastic_potential(self%params, mcss_state_from_statev(state), sig)
    end function mcss_plastic_potential_method
 
-   subroutine mcss_update_hardening_method(self, state, deps_p)
+   pure subroutine mcss_update_hardening_method(self, state, deps_p)
       class(mcss_model_t), intent(in) :: self
       real(wp), intent(inout) :: state(:)
       real(wp), intent(in)    :: deps_p(6)
@@ -164,14 +164,14 @@ contains
       state = mcss_statev_from_state(named)
    end subroutine mcss_update_hardening_method
 
-   function mcss_elastic_stiffness_method(self, state) result(stiff_e)
+   pure function mcss_elastic_stiffness_method(self, state) result(stiff_e)
       class(mcss_model_t), intent(in) :: self
       real(wp), intent(in) :: state(:)
       real(wp) :: stiff_e(6,6)
       stiff_e = mcss_elastic_stiffness(self%params, mcss_state_from_statev(state))
    end function mcss_elastic_stiffness_method
 
-   function mcss_hardening_modulus_method(self, sig, state, dg_by_dsig) result(H)
+   pure function mcss_hardening_modulus_method(self, sig, state, dg_by_dsig) result(H)
       class(mcss_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:), dg_by_dsig(6)
       real(wp) :: H
@@ -188,14 +188,14 @@ contains
       n = MCSS_NSTATEV
    end function mcss_n_state
 
-   subroutine mcss_initial_state_method(self, state)
+   pure subroutine mcss_initial_state_method(self, state)
       !! Peak strength, no plastic strain. Same layout as STATEV (and MCSS_STATE_NAMES).
       class(mcss_model_t), intent(in)  :: self
       real(wp),            intent(out) :: state(:)
       state = mcss_statev_from_state(mcss_initial_state(self%params))
    end subroutine mcss_initial_state_method
 
-   function mcss_state_names_method(self) result(names)
+   pure function mcss_state_names_method(self) result(names)
       !! MCSS_STATE_NAMES: the layout of state and STATEV.
       class(mcss_model_t), intent(in) :: self
       character(len=STATE_NAME_LEN), allocatable :: names(:)

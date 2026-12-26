@@ -42,28 +42,28 @@ contains
       model%iparams = norsand_iparams_from_props(props)
    end function norsand_from_props
 
-   function norsand_yield_fn_method(self, sig, state) result(F)
+   pure function norsand_yield_fn_method(self, sig, state) result(F)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: F
       F = norsand_yield_fn(self%params, norsand_state_from_statev(state), sig)
    end function norsand_yield_fn_method
 
-   function norsand_flow_rule_method(self, sig, state) result(dF_by_dsig)
+   pure function norsand_flow_rule_method(self, sig, state) result(dF_by_dsig)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dF_by_dsig(6)
       dF_by_dsig = norsand_flow_rule(self%params, norsand_state_from_statev(state), sig)
    end function norsand_flow_rule_method
 
-   function norsand_plastic_potential_method(self, sig, state) result(dg_by_dsig)
+   pure function norsand_plastic_potential_method(self, sig, state) result(dg_by_dsig)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dg_by_dsig(6)
       dg_by_dsig = norsand_plastic_potential(self%params, norsand_state_from_statev(state), sig)
    end function norsand_plastic_potential_method
 
-   subroutine norsand_update_hardening_method(self, state, deps_p)
+   pure subroutine norsand_update_hardening_method(self, state, deps_p)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(inout) :: state(:)
       real(wp), intent(in)    :: deps_p(6)
@@ -75,7 +75,7 @@ contains
       state = norsand_statev_from_state(named)
    end subroutine norsand_update_hardening_method
 
-   subroutine norsand_pre_step_method(self, state, sig)
+   pure subroutine norsand_pre_step_method(self, state, sig)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(inout) :: state(:)
       real(wp), intent(in)    :: sig(6)
@@ -87,14 +87,14 @@ contains
       state = norsand_statev_from_state(named)
    end subroutine norsand_pre_step_method
 
-   function norsand_elastic_stiffness_method(self, state) result(stiff_e)
+   pure function norsand_elastic_stiffness_method(self, state) result(stiff_e)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(in) :: state(:)
       real(wp) :: stiff_e(6,6)
       stiff_e = norsand_elastic_stiffness(norsand_state_from_statev(state))
    end function norsand_elastic_stiffness_method
 
-   function norsand_hardening_modulus_method(self, sig, state, dg_by_dsig) result(H)
+   pure function norsand_hardening_modulus_method(self, sig, state, dg_by_dsig) result(H)
       class(norsand_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:), dg_by_dsig(6)
       real(wp) :: H
@@ -107,13 +107,13 @@ contains
       n = NORSAND_NSTATEV
    end function norsand_n_state
 
-   subroutine norsand_initial_state_method(self, state)
+   pure subroutine norsand_initial_state_method(self, state)
       class(norsand_model_t), intent(in)  :: self
       real(wp),            intent(out) :: state(:)
       state = norsand_statev_from_state(norsand_initial_state(self%params))
    end subroutine norsand_initial_state_method
 
-   function norsand_state_names_method(self) result(names)
+   pure function norsand_state_names_method(self) result(names)
       class(norsand_model_t), intent(in) :: self
       character(len=STATE_NAME_LEN), allocatable :: names(:)
       names = NORSAND_STATE_NAMES

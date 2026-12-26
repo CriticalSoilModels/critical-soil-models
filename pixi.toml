@@ -1,3 +1,10 @@
+# The environment to build critical-soil-models. Install pixi (https://pixi.sh), then:
+#
+#   pixi run test                    every test, with LFortran (Linux, see scripts/activate.sh)
+#   pixi run test-gfortran           the same with gfortran
+#   pixi run notes                   notes/theory_manual.pdf
+#   pixi shell                       a shell with all of it, for example for: fpm @ifx_test
+
 [workspace]
 name = "critical-soil-models"
 version = "0.1.0"
@@ -18,6 +25,7 @@ ford       = "*"
 graphviz   = "*"
 python-graphviz = "*"
 git        = "*"
+typst      = "*"
 
 # ---------------------------------------------------------------------------
 # Linux-64 extras: Intel ifx and LLVM flang
@@ -35,6 +43,11 @@ libflang-rt         = "*"
 [target.linux-64.activation.env]
 LD_LIBRARY_PATH = "$CONDA_PREFIX/lib"
 FPM_CC = "gcc"
+LFORTRAN_LINKER = "gcc"
+
+# Release 0.71.0 of LFortran, installed above, cannot build this library. The script puts a development build first.
+[target.linux-64.activation]
+scripts = ["scripts/activate.sh"]
 
 [target.osx-64.activation.env]
 FPM_CC = "gcc"
@@ -60,6 +73,12 @@ FPM_CC = "clang"
 # ---------------------------------------------------------------------------
 [tasks]
 fpm = "sh -c 'fpm \"$@\"' --"
+test = "sh -c 'fpm @lfortran_test'"
+notes = "typst compile --root . notes/theory_manual.typ"
+
+[tasks.test-gfortran]
+cmd = "sh -c 'fpm test --profile debug'"
+env = { FPM_FC = "gfortran" }
 
 [target.win-64.tasks]
 fpm = "cmd /c fpm"

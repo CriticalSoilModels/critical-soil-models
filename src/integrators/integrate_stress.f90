@@ -11,6 +11,9 @@
 !   INTEGRATION_IMPLICIT    = "implicit"     (backward Euler return, fortnum solver;
 !                                             call implicit_return directly for its
 !                                             algorithmic tangent)
+!
+! Not pure: it logs a warning for the cutting plane, and the implicit method uses fortnum's solver,
+! which is not pure. Inside do concurrent call euler_substep or cutting_plane directly; both are pure.
 
 module mod_integrate_stress
    use mod_csm_kinds,     only: wp
@@ -19,6 +22,7 @@ module mod_integrate_stress
    use mod_cutting_plane,     only: cutting_plane
    use mod_implicit_return,   only: implicit_return
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
+   use stdlib_logger,         only: global_logger
    implicit none
    private
    public :: integrate_stress
@@ -47,13 +51,20 @@ contains
       character(len=*),          intent(in)           :: method
       type(integrator_params_t), intent(in), optional :: iparams
 
+      character(len=80) :: msg
+      integer :: n_reversed
+
       select case(trim(method))
 
       case(INTEGRATION_EULER)
          call euler_substep(model, sig, state, deps, iparams)
 
       case(INTEGRATION_CUTTING_PLANE)
-         call cutting_plane(model, sig, state, deps, iparams)
+         call cutting_plane(model, sig, state, deps, iparams, n_reversed)
+         if (n_reversed > 0) then
+            write(msg, '("negative plastic multiplier in ", i0, " iteration(s)")') n_reversed
+            call global_logger%log_warning(trim(msg), module="mod_integrate_stress", procedure="cutting_plane")
+         end if
 
       case(INTEGRATION_IMPLICIT)
          call implicit_return(model, sig, state, deps, iparams)

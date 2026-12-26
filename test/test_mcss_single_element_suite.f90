@@ -16,6 +16,8 @@ module mod_test_mcss_single_element_suite
    use mod_integrate_stress,  only: integrate_stress, integrator_params_t, INTEGRATION_EULER, &
                                     INTEGRATION_CUTTING_PLANE
    use mod_strain_invariants, only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
+   use mod_euler_substep,     only: euler_substep
+   use mod_cutting_plane,     only: cutting_plane
    use ieee_arithmetic,       only: ieee_is_finite
    use testdrive,             only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -58,7 +60,8 @@ contains
          new_unittest("cutting plane: simple shear to residual",       test_cp_simple_shear), &
          new_unittest("cutting plane: isochoric compression to residual", test_cp_isochoric),  &
          new_unittest("cutting plane: cyclic shear, no strength recovery", test_cp_cyclic),    &
-         new_unittest("cutting plane: converges to Euler as increments shrink", test_cp_convergence) &
+         new_unittest("cutting plane: converges to Euler as increments shrink", test_cp_convergence), &
+         new_unittest("integrators are pure: many points in do concurrent", test_do_concurrent) &
       ]
    end subroutine collect_mcss_single_element_suite
 
@@ -419,5 +422,49 @@ contains
       if (allocated(error)) return
       call check(error, err_sig(3) < TOL_FINE .and. err_eq(3) < TOL_FINE, .true., more=trim(msg))
    end subroutine test_cp_convergence
+
+   subroutine test_do_concurrent(error)
+      !! Euler and the cutting plane inside do concurrent, which only compiles while they are pure.
+      !! Each point has its own shear strain and must get the same answer as on its own.
+      type(error_type), allocatable, intent(out) :: error
+
+      integer, parameter :: N_POINTS = 50
+      type(mcss_model_t) :: model
+      real(wp), dimension(6, N_POINTS) :: deps, sig_eu, sig_cp
+      real(wp), dimension(MCSS_NSTATEV, N_POINTS) :: state_eu, state_cp
+      real(wp) :: sig(6), state(MCSS_NSTATEV)
+      integer  :: i
+
+      model = make_model()
+      deps  = 0.0_wp
+      do i = 1, N_POINTS
+         deps(4, i)     = 0.01_wp * i / N_POINTS     ! the first points stay elastic, the last ones yield
+         sig_eu(:, i)   = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
+         call model%initial_state(state_eu(:, i))
+      end do
+      sig_cp   = sig_eu
+      state_cp = state_eu
+
+      do concurrent (i = 1:N_POINTS)
+         call euler_substep(model, sig_eu(:, i), state_eu(:, i), deps(:, i))
+         call cutting_plane(model, sig_cp(:, i), state_cp(:, i), deps(:, i))
+      end do
+
+      call check(error, state_eu(I_EPS_P_EQ, 1) == 0.0_wp .and. state_eu(I_EPS_P_EQ, N_POINTS) > 0.0_wp, .true., &
+                 more="do concurrent: need both elastic and yielding points")
+      if (allocated(error)) return
+      do i = 1, N_POINTS
+         sig = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp];  call model%initial_state(state)
+         call integrate_stress(model, sig, state, deps(:, i), INTEGRATION_EULER)
+         call check(error, all(sig == sig_eu(:, i)) .and. all(state == state_eu(:, i)), .true., more="do concurrent: Euler")
+         if (allocated(error)) return
+
+         sig = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp];  call model%initial_state(state)
+         call integrate_stress(model, sig, state, deps(:, i), INTEGRATION_CUTTING_PLANE)
+         call check(error, all(sig == sig_cp(:, i)) .and. all(state == state_cp(:, i)), .true., &
+                    more="do concurrent: cutting plane")
+         if (allocated(error)) return
+      end do
+   end subroutine test_do_concurrent
 
 end module mod_test_mcss_single_element_suite

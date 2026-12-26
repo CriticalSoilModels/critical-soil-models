@@ -42,28 +42,28 @@ contains
       model%iparams = mcsr_iparams_from_props(props)
    end function mcsr_from_props
 
-   function mcsr_yield_fn_method(self, sig, state) result(F)
+   pure function mcsr_yield_fn_method(self, sig, state) result(F)
       class(mcsr_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: F
       F = mcsr_yield_fn(self%params, mcsr_state_from_statev(state), sig)
    end function mcsr_yield_fn_method
 
-   function mcsr_flow_rule_method(self, sig, state) result(dF_by_dsig)
+   pure function mcsr_flow_rule_method(self, sig, state) result(dF_by_dsig)
       class(mcsr_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dF_by_dsig(6)
       dF_by_dsig = mcsr_flow_rule(self%params, mcsr_state_from_statev(state), sig)
    end function mcsr_flow_rule_method
 
-   function mcsr_plastic_potential_method(self, sig, state) result(dg_by_dsig)
+   pure function mcsr_plastic_potential_method(self, sig, state) result(dg_by_dsig)
       class(mcsr_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dg_by_dsig(6)
       dg_by_dsig = mcsr_plastic_potential(mcsr_state_from_statev(state), sig)
    end function mcsr_plastic_potential_method
 
-   subroutine mcsr_update_hardening_method(self, state, deps_p)
+   pure subroutine mcsr_update_hardening_method(self, state, deps_p)
       class(mcsr_model_t), intent(in) :: self
       real(wp), intent(inout) :: state(:)
       real(wp), intent(in)    :: deps_p(6)
@@ -75,7 +75,7 @@ contains
       state = mcsr_statev_from_state(named)
    end subroutine mcsr_update_hardening_method
 
-   subroutine mcsr_update_rate_method(self, state, sig, deps, dt)
+   pure subroutine mcsr_update_rate_method(self, state, sig, deps, dt)
       !! Call once per increment, before integrate_stress. Not part of csm_model_t: only
       !! this model needs the time increment.
       class(mcsr_model_t), intent(in) :: self
@@ -89,14 +89,14 @@ contains
       state = mcsr_statev_from_state(named)
    end subroutine mcsr_update_rate_method
 
-   function mcsr_elastic_stiffness_method(self, state) result(stiff_e)
+   pure function mcsr_elastic_stiffness_method(self, state) result(stiff_e)
       class(mcsr_model_t), intent(in) :: self
       real(wp), intent(in) :: state(:)
       real(wp) :: stiff_e(6,6)
       stiff_e = mcsr_elastic_stiffness(mcsr_state_from_statev(state))
    end function mcsr_elastic_stiffness_method
 
-   function mcsr_hardening_modulus_method(self, sig, state, dg_by_dsig) result(H)
+   pure function mcsr_hardening_modulus_method(self, sig, state, dg_by_dsig) result(H)
       class(mcsr_model_t), intent(in) :: self
       real(wp), intent(in) :: sig(6), state(:), dg_by_dsig(6)
       real(wp) :: H
@@ -109,13 +109,13 @@ contains
       n = MCSR_NSTATEV
    end function mcsr_n_state
 
-   subroutine mcsr_initial_state_method(self, state)
+   pure subroutine mcsr_initial_state_method(self, state)
       class(mcsr_model_t), intent(in)  :: self
       real(wp),            intent(out) :: state(:)
       state = mcsr_statev_from_state(mcsr_initial_state(self%params))
    end subroutine mcsr_initial_state_method
 
-   function mcsr_state_names_method(self) result(names)
+   pure function mcsr_state_names_method(self) result(names)
       class(mcsr_model_t), intent(in) :: self
       character(len=STATE_NAME_LEN), allocatable :: names(:)
       names = MCSR_STATE_NAMES

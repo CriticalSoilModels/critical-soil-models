@@ -14,6 +14,9 @@ module mod_csm_model
    ! ---------------------------------------------------------------------------
    ! Abstract base type
    ! ---------------------------------------------------------------------------
+   ! Every procedure is pure, except elastoplastic_tangent, which can log a warning. So the
+   ! integrators can be pure as well, and run inside do concurrent.
+   !
    ! Neither stress nor state is stored here: both are passed explicitly.
    !
    ! A model holds parameters only and is never changed by a stress update. The state
@@ -45,7 +48,7 @@ module mod_csm_model
 
       ! F = model%yield_fn(sig, state)
       ! Returns scalar yield function value. F < 0 = elastic, F = 0 = on surface.
-      function yield_fn_iface(self, sig, state) result(F)
+      pure function yield_fn_iface(self, sig, state) result(F)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in) :: self
          real(wp), intent(in) :: sig(6)     ! internal Voigt convention
@@ -55,7 +58,7 @@ module mod_csm_model
 
       ! dF_by_dsig = model%flow_rule(sig, state)
       ! Gradient of the yield surface — used for the consistency condition.
-      function flow_rule_iface(self, sig, state) result(dF_by_dsig)
+      pure function flow_rule_iface(self, sig, state) result(dF_by_dsig)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in) :: self
          real(wp), intent(in) :: sig(6)
@@ -66,7 +69,7 @@ module mod_csm_model
       ! dg_plas_by_dsig = model%plastic_potential(sig, state)
       ! Flow direction. For associated flow: identical to flow_rule.
       ! For non-associated flow (e.g. MC): uses dilation angle instead of friction angle.
-      function plastic_pot_iface(self, sig, state) result(dg_plas_by_dsig)
+      pure function plastic_pot_iface(self, sig, state) result(dg_plas_by_dsig)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in) :: self
          real(wp), intent(in) :: sig(6)
@@ -77,7 +80,7 @@ module mod_csm_model
       ! call model%update_hardening(state, deps_p)
       ! Updates all internal state variables given a plastic strain increment.
       ! This is the only place state changes during stress integration.
-      subroutine harden_iface(self, state, deps_p)
+      pure subroutine harden_iface(self, state, deps_p)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in) :: self
          real(wp), intent(inout) :: state(:)   ! n_state() values
@@ -87,7 +90,7 @@ module mod_csm_model
       ! stiff_e = model%elastic_stiffness(state)
       ! Returns the 6x6 elastic stiffness matrix.
       ! For models with pressure-dependent stiffness this uses current state.
-      function stiffness_iface(self, state) result(stiff_e)
+      pure function stiffness_iface(self, state) result(stiff_e)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in) :: self
          real(wp), intent(in) :: state(:)   ! n_state() values
@@ -104,7 +107,7 @@ module mod_csm_model
 
       ! call model%initial_state(state)
       ! State of a virgin material point. Zeros are not a valid start for every model.
-      subroutine initial_state_iface(self, state)
+      pure subroutine initial_state_iface(self, state)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in)  :: self
          real(wp),           intent(out) :: state(:)   ! n_state() values
@@ -115,7 +118,7 @@ module mod_csm_model
       ! H > 0 for softening (yield surface shrinks), H < 0 for hardening (yield expands),
       ! H = 0 for perfectly plastic models.
       ! dg_by_dsig is the plastic flow direction (dG/dσ); needed to compute deps_p_eq/dλ.
-      function harden_mod_iface(self, sig, state, dg_by_dsig) result(H)
+      pure function harden_mod_iface(self, sig, state, dg_by_dsig) result(H)
          import :: csm_model_t, wp
          class(csm_model_t), intent(in) :: self
          real(wp),           intent(in) :: sig(6), dg_by_dsig(6)
@@ -127,7 +130,7 @@ module mod_csm_model
       ! One name per state variable, in the order of the state array, so a
       ! caller can label state values without knowing the layout (column headers).
       ! Empty for a model with no state.
-      function state_names_iface(self) result(names)
+      pure function state_names_iface(self) result(names)
          import :: csm_model_t, STATE_NAME_LEN
          class(csm_model_t), intent(in) :: self
          character(len=STATE_NAME_LEN), allocatable :: names(:)
@@ -137,7 +140,7 @@ module mod_csm_model
 
 contains
 
-   subroutine csm_pre_step(self, state, sig)
+   pure subroutine csm_pre_step(self, state, sig)
       !! Bring the state variables that depend on the current stress up to date, e.g.
       !! pressure-dependent moduli. The integrators call it before elastic_stiffness and
       !! update_hardening, whenever the stress has changed. Default: nothing to do.

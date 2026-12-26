@@ -335,7 +335,7 @@ paper states consistency is restored at a quadratic rate (Fig. 2). Only first de
 
 *Decision (2026-09-30):* do not stop. The iteration continues; `update_hardening` with $Delta lambda < 0$ still
 *accumulates* damage ($epsilon_q^p$ grows by $|Delta lambda| thin epsilon_q ("dev" bold(m))$), on the reasoning that later iterations may
-reverse the overshoot. Each occurrence is logged through the stdlib logger (line 82):
+reverse the overshoot. The increment is logged through the stdlib logger, by `integrate_stress` since 2026-12-26 so that `cutting_plane` is pure. Originally, for each iteration:
 ```
 WARN: negative plastic multiplier: iteration 2, dlambda = -2.1892E-09, F = -2.3131E-05
 ```
@@ -1177,6 +1177,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [12-26], [State is an argument: `integrate_stress(model, sig, state, deps, method)`, `state` a flat array of `model%n_state()` numbers owned by the caller, started by `model%initial_state(state)`. The model holds parameters only and is `intent(in)` everywhere. `snapshot`, `restore`, `mcss_load_state`, `mcss_save_state` removed; `STATEV` is passed as it is], [User decision, for fortMPM: one model per material serves many particles (and threads), without loading and unloading. Results identical to the last digit in all integrators; time per call between 5% more and 20% less], [@sec-statev], [—],
   [12-26], [fortnum comes from our fork, `CriticalSoilModels/fortnum`, without the line `openmp = "*"`], [LFortran does not support `!$omp declare target` (issue 18847); the fork is updated by merging upstream], [@sec-implicit], [—],
   [12-26], [NorSand and MCSR ported; `pre_step(state, sig)` added to `csm_model_t`], [Stress-dependent stiffness; no effect on MCSS], [@ch-norsand, @sec-mcsr-port], [—],
+  [12-26], [Model procedures, `euler_substep` and `cutting_plane` are `pure`; `integrate_stress` is not (log, and fortnum's solver in the implicit method)], [Side effects are caught by the compiler; the integrators can run in `do concurrent`], [@sec-cp-negative], [—],
 )
 
 == Bugs <sec-bug-log>

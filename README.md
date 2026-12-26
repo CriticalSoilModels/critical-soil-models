@@ -149,6 +149,9 @@ Or prefix individual commands with `pixi run` without entering the shell:
 pixi run fpm @ifx_test
 ```
 
+On Linux, `pixi run test` runs the tests with LFortran, if a development build is in `~/opt/lfortran/current` or
+`LFORTRAN_HOME`, and `pixi run test-gfortran` with gfortran.
+
 ### Choosing a compiler
 
 | Platform | Use |
