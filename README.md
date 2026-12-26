@@ -4,7 +4,6 @@
 [![GFortran](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-gcc.yml/badge.svg)](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-gcc.yml)
 [![Intel ifx](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-ifx.yml/badge.svg)](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-ifx.yml)
 [![Intel ifx (Windows)](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-ifx-windows.yml/badge.svg)](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-ifx-windows.yml)
-[![LFortran](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-lfortran.yml/badge.svg)](https://github.com/CriticalSoilModels/critical-soil-models/actions/workflows/ci-lfortran.yml)
 
 A Modern Fortran library of geotechnical constitutive models, implemented as UMAT subroutines compatible with FEA solvers like Abaqus and decoupled from any PDE solver for independent testing and validation.
 
@@ -128,8 +127,8 @@ This installs the compilers, [fpm](https://fpm.fortran-lang.org/) (build tool), 
 | lfortran | ✓ | ✓ | ✓ |
 | gfortran | ✓ | ✓ | ✓ |
 
-> **Note:** the test suite is run locally with gfortran 15 and a development build of LFortran. Older LFortran
-> releases may not build it.
+> **Note:** the test suite is run locally with gfortran 15 and a development build of LFortran. LFortran
+> releases up to 0.71.0 cannot build it; use gfortran until a newer one is out.
 > gfortran 13 or newer is needed: gfortran 12 crashes while compiling the tests.
 
 ---
@@ -156,7 +155,7 @@ pixi run fpm @ifx_test
 |----------|-----|
 | Linux | `fpm @ifx_test` |
 | Windows | `fpm @ifx_test` |
-| macOS | `fpm @lfortran_test` |
+| macOS | `fpm test --compiler gfortran` |
 
 ### Common commands
 
@@ -200,11 +199,14 @@ fpm clean
 | `@flang_debug` | test | `-g -fdebug-info-for-profiling -fcheck=bounds` |
 | `@flang_release` | build | `-O3 -march=native -funroll-loops` |
 | `@flang_release_test` | test | `-O3 -march=native -funroll-loops` |
-| `@lfortran` | build | default |
-| `@lfortran_test` | test | default |
-| `@lfortran_debug` | test | `-g` |
-| `@lfortran_release` | build | `-O3` |
-| `@lfortran_release_test` | test | `-O3` |
+| `@lfortran` | build | LFortran flags¹ |
+| `@lfortran_test` | test | LFortran flags¹ |
+| `@lfortran_debug` | test | `-g` + LFortran flags¹ |
+| `@lfortran_release` | build | `-O3` + LFortran flags¹ |
+| `@lfortran_release_test` | test | `-O3` + LFortran flags¹ |
+
+¹ `--realloc-lhs-arrays --legacy-array-sections --strict-array-bounds-checking`. `@lfortran_debug` also needs
+`llvm-dwarfdump` (part of LLVM) on the path.
 
 ---
 

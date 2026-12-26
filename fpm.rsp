@@ -30,14 +30,14 @@ option build --compiler flang --c-compiler gcc --flag "-O3 -march=native -funrol
 option test --compiler flang --c-compiler gcc --flag "-O3 -march=native -funroll-loops"
 
 @lfortran
-option build --compiler lfortran
+option build --compiler lfortran --flag "--realloc-lhs-arrays --legacy-array-sections --strict-array-bounds-checking"
 @lfortran_test
-option test --compiler lfortran
+option test --compiler lfortran --flag "--realloc-lhs-arrays --legacy-array-sections --strict-array-bounds-checking"
 @lfortran_debug
-option test --compiler lfortran --c-compiler gcc --flag "-g"
+option test --compiler lfortran --c-compiler gcc --flag "-g --realloc-lhs-arrays --legacy-array-sections --strict-array-bounds-checking"
 
 @lfortran_release
-option build --compiler lfortran --c-compiler gcc --flag "-O3"
+option build --compiler lfortran --c-compiler gcc --flag "-O3 --realloc-lhs-arrays --legacy-array-sections --strict-array-bounds-checking"
 
 @lfortran_release_test
-option test --compiler lfortran --c-compiler gcc --flag "-O3"
+option test --compiler lfortran --c-compiler gcc --flag "-O3 --realloc-lhs-arrays --legacy-array-sections --strict-array-bounds-checking"
