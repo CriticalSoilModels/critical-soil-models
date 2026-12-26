@@ -362,6 +362,7 @@ src/
 │       └── umat_norsand.f90
 │
 └── utils/                         ← audit needed; keep for now
+    ├── correlations.f90           ← empirical correlations (K0); own package if it grows
     ├── array_helper.f90
     └── boolean_helper_funcs.f90
 ```

@@ -73,6 +73,9 @@ module critical_soil_models
    use mod_bingham_types,        only: bingham_params_t
    use mod_bingham_functions,    only: bingham_from_props, bingham_update
 
+   ! Empirical correlations, for setting up a problem
+   use mod_correlations,         only: k0_jaky
+
    implicit none
    private
 
@@ -117,6 +120,9 @@ module critical_soil_models
 
    ! Bingham
    public :: bingham_params_t, bingham_from_props, bingham_update
+
+   ! Correlations
+   public :: k0_jaky
 
    ! Utilities
    public :: print_banner

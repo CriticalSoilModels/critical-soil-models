@@ -1201,6 +1201,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [12-26], [NorSand and MCSR ported; `pre_step(state, sig)` added to `csm_model_t`], [Stress-dependent stiffness; no effect on MCSS], [@ch-norsand, @sec-mcsr-port], [—],
   [12-26], [Model procedures, `euler_substep` and `cutting_plane` are `pure`; `integrate_stress` is not (log, and fortnum's solver in the implicit method)], [Side effects are caught by the compiler; the integrators can run in `do concurrent`], [@sec-cp-negative], [—],
   [12-26], [Integrators return an optional integer `status`; a failed increment is undone; without `status` it is still an `error stop` (extends 09-27)], [A solver must be able to go on, or stop cleanly, when one of its points fails; integers can be set in parallel loops], [@sec-status], [—],
+  [12-26], [Empirical correlations in `src/utils/correlations.f90`, first $K_0 = 1 - sin phi'$ (`k0_jaky`, degrees). They move to their own package if the number grows large; until then the file uses only `wp`, and no model uses it], [User decision; needed to start a soil column at rest], [—], [—],
 )
 
 == Bugs <sec-bug-log>
