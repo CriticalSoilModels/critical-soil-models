@@ -1,6 +1,6 @@
 name = "critical-soil-models"
 version = "0.1.0"
-license = "GPL-3.0"
+license = "BSD"
 author = "Jonathan Moore"
 maintainer = "jonathanm@vt.edu"
 copyright = "Copyright 2025, Jonathan Moore"
@@ -15,7 +15,24 @@ module-naming = false
 
 stdlib = { git = "https://github.com/fortran-lang/stdlib", branch = "stdlib-fpm" }
 # stdlib = {path = "../../stdlib"}
+# Invariants, Voigt helpers, elastic conversions, and the wp kind (moved there 2026-09-30)
+# Pinned; to update, push csm-tensors and change rev. To work on both at once, use { path = "../csm-tensors" }.
+csm-tensors = { git = "https://github.com/CriticalSoilModels/csm-tensors.git", rev = "ad014b8cb1427893b3748867f50de339f1d62c3f" }
+# Nonlinear solve and tangent products for the implicit return (src/integrators/implicit_return.f90).
+# Pinned: pre-1.0, single maintainer, API still moving (review: ~/Documents/lazy_fortran_review.md)
+# Our fork: upstream e278cf1 without its `openmp = "*"`, which LFortran cannot build yet (lfortran issue 18847).
+# To update: in ../fortnum, merge upstream/main into main, push, then change rev here.
+fortnum = { git = "https://github.com/CriticalSoilModels/fortnum.git", rev = "4bc40bc30ebc0332aeab6be5e61e653e62e8009b" }
 # fortplot = { git = "https://github.com/krystophny/fortplot" }
+
+# LFortran does not reallocate allocatable arrays on assignment by default
+# (standard F2003 behaviour). gfortran does, and rejects this flag, so it is
+# applied to LFortran only. The `default` profile is added to debug and release.
+[features]
+lfortran_compat.lfortran.flags = "--realloc-lhs-arrays"
+
+[profiles]
+default = ["lfortran_compat"]
 
 [dev-dependencies]
 test-drive = { git = "https://github.com/fortran-lang/test-drive.git/" }

@@ -1,40 +1,44 @@
-! POD types for the NorSand constitutive model.
-! No logic here — just data layout.
+! Plain data for the NorSand model: parameters and state. No logic.
+
 module mod_norsand_types
    use mod_csm_kinds, only: wp
    implicit none
    private
 
-   public :: norsand_params_t, norsand_state_t
+   public :: norsand_params_t, norsand_state_t, NORSAND_STATE_NAMES
+
+   ! State variables in state / STATEV order. Units: G, K, p, p_i [kPa], the rest [-].
+   character(len=*), parameter :: NORSAND_STATE_NAMES(13) = [character(len=10) :: &
+      "G", "K", "p", "M_theta", "e", "psi_i", "p_i", &
+      "eps_p_11", "eps_p_22", "eps_p_33", "gamma_p_12", "gamma_p_13", "gamma_p_23"]
 
    type :: norsand_params_t
-      real(wp) :: G_0        !! Reference shear modulus [kPa]
-      real(wp) :: p_ref      !! Reference mean stress [kPa] (positive)
-      real(wp) :: nG         !! Shear modulus exponent [-]
-      real(wp) :: nu         !! Poisson's ratio [-]
-      real(wp) :: e_o        !! Initial void ratio [-]
-      real(wp) :: Gamma      !! CSL altitude at p=1 kPa [-]
-      real(wp) :: lambda_c   !! CSL slope (ln scale) [-]
-      real(wp) :: R          !! OCR (used to initialise p_i) [-]
-      real(wp) :: M_tc       !! Critical friction ratio (triaxial compression) [-]
-      real(wp) :: N          !! Nova volumetric coupling coefficient [-]
-      !! TODO: verify sign convention and role of N in yield surface shape (N=0 recovers standard NorSand)
-      real(wp) :: chi_tc     !! Dilatancy coefficient (triaxial compression) [-]
-      real(wp) :: H_0        !! Hardening modulus intercept [-]
-      real(wp) :: H_y        !! Hardening modulus slope [-]
+      real(wp) :: G_0       !! Shear modulus at p = -p_ref [kPa]
+      real(wp) :: p_ref     !! Reference mean stress, positive [kPa]
+      real(wp) :: nG        !! Shear modulus exponent [-]
+      real(wp) :: nu        !! Poisson's ratio [-]
+      real(wp) :: e_o       !! Initial void ratio [-]
+      real(wp) :: Gamma     !! Critical void ratio at 1 kPa [-]
+      real(wp) :: lambda_c  !! Slope of the critical state line, natural log [-]
+      real(wp) :: R         !! Overconsolidation ratio, sets the initial p_i [-]
+      real(wp) :: M_tc      !! Critical stress ratio in triaxial compression [-]
+      real(wp) :: N         !! Volumetric coupling coefficient [-]
+      real(wp) :: chi_tc    !! Dilatancy coefficient in triaxial compression [-]
+      real(wp) :: H_0       !! Hardening modulus at psi = 0 [-]
+      real(wp) :: H_y       !! Decrease of the hardening modulus with psi [-]
    end type norsand_params_t
 
    type :: norsand_state_t
-      real(wp) :: G              !! Current shear modulus [kPa] (from pre_step)
-      real(wp) :: K              !! Current bulk modulus [kPa] (from pre_step)
-      real(wp) :: p              !! Current mean effective stress [kPa] (from pre_step, negative compression)
-      real(wp) :: e              !! Void ratio [-] (evolves via volumetric plastic strain)
-      real(wp) :: psi            !! State parameter ψ = e − e_c [-]
-      real(wp) :: chi_tce        !! Current dilatancy coefficient [-]
-      real(wp) :: p_i            !! Image mean stress [kPa] (main hardening variable)
-      real(wp) :: M_i            !! Image stress ratio [-]
-      logical  :: switch_yield   !! Yielding flag
-      real(wp) :: eps_p(6)       !! Accumulated plastic strain (Voigt) [-]
+      ! Follow the current stress (norsand_pre_step)
+      real(wp) :: G         !! Shear modulus [kPa]
+      real(wp) :: K         !! Bulk modulus [kPa]
+      real(wp) :: p         !! Mean stress, compression negative [kPa]
+      real(wp) :: M_theta   !! Critical stress ratio at the current Lode angle [-]
+      ! Follow the plastic strain (norsand_update_hardening)
+      real(wp) :: e         !! Void ratio [-]
+      real(wp) :: psi_i     !! State parameter at the image pressure, e - e_c(p_i) [-]
+      real(wp) :: p_i       !! Image mean stress, compression negative; 0 = not set yet [kPa]
+      real(wp) :: eps_p(6)  !! Plastic strain (Voigt, engineering shear) [-]
    end type norsand_state_t
 
 end module mod_norsand_types

@@ -36,48 +36,30 @@ fpm clean --all
 
 ### Environment Setup
 ```bash
-pixi install
-pixi shell
+conda env create -f environment.yml
+conda activate fpm
 ```
-Requires [pixi](https://pixi.sh). Installs gfortran, fpm, fortls, ford, and (on Linux)
-ifx and flang. `stdlib` is fetched automatically as a git dependency on first build
-and cached in `build/dependencies/`.
+Requires: gfortran, fpm (Fortran Package Manager), fortls, ford. LFortran is optional.
+
+The env sets `FPM_FC=gfortran` (see `variables:` in `environment.yml`), so plain
+`fpm build` / `fpm test` use gfortran, the base compiler. LFortran is under active development
+and no longer required to pass; `fpm test --compiler lfortran` still works for occasional checks
+(its `--realloc-lhs-arrays` flag is applied through `[features]` in `fpm.toml`, LFortran only, and
+`LFORTRAN_LINKER=gcc` is set in the env). `stdlib_linalg` routines such as `solve` and `det`,
+which LFortran cannot link, may be used.
+
+`stdlib` is fetched
+automatically as a git dependency on first build and cached in `build/dependencies/`.
 Use `fpm clean` (not `fpm clean --all`) to avoid re-downloading it.
-
-## Critical Rules
-
-### Always use the invariants library — never re-implement
-
-`src/invariants/` contains canonical implementations of all stress and strain
-invariants and their derivatives. **Always import from these modules** when you
-need an invariant or gradient. Never compute them inline or write a local helper.
-
-| Need | Use |
-|------|-----|
-| p, q, lode | `calc_sig_inv` from `mod_stress_invariants` |
-| J2 | `calc_J2_inv` from `mod_stress_invariants` |
-| J3 | `calc_J3_inv` from `mod_stress_invariants` |
-| ∂p/∂σ | `calc_dp_by_dsig` from `mod_stress_invar_deriv` |
-| ∂q/∂σ | `calc_dq_by_dsig` from `mod_stress_invar_deriv` |
-| ∂J2/∂σ | `calc_dJ2_by_dsig` from `mod_stress_invar_deriv` |
-| ∂J3/∂σ | `calc_dJ3_by_dsig` from `mod_stress_invar_deriv` |
-| ∂θ/∂σ | `calc_dlode_angle_by_dsig` from `mod_stress_invar_deriv` |
-| εvol, dev(ε), εq | `calc_eps_vol_inv`, `calc_dev_strain`, `calc_eps_q_inv` from `mod_strain_invariants` |
-
-Before writing any invariant-related code, grep `src/invariants/` to check if
-it already exists. If it does, use it. If something genuinely is missing,
-add it to the invariants library rather than implementing it locally in a model.
-
----
 
 ## Architecture
 
 See `ARCHITECTURE.md` for full design notes. Summary:
 
-- `src/core/csm_model.f90` — abstract base type `csm_model_t` with seven deferred procedures
-- `src/conventions/` — Voigt convention translation, inflate/deflate for 2D/3D
-- `src/integrators/` — generic stress integrators (Euler substepping, Ortiz-Simo)
-- `src/invariants/` — stress/strain invariants; future separate library, kept here until stable
+- `src/core/csm_model.f90` — abstract base type `csm_model_t` with nine deferred procedures (including `n_state`, `initial_state` and `state_names`; the model holds parameters only, and the state is an argument) and the concrete `elastoplastic_tangent`
+- `src/core/csm_tangent.f90` — pure `continuum_tangent` on plain arrays
+- `src/integrators/` — generic stress integrators (Euler substepping, cutting-plane return)
+- `csm-tensors` (fpm dependency, pinned in `fpm.toml`) — invariants and their derivatives, Voigt helpers and conventions, elastic conversions, and the `wp` kind (`mod_csm_kinds`); moved out of `src/` on 2026-09-30
 - `src/models/` — one subdirectory per model, each with `*_model.f90`, `*_functions.f90`, `umat_*.f90`
 
 ### Constitutive Models
@@ -87,14 +69,58 @@ See `ARCHITECTURE.md` for full design notes. Summary:
 | Linear Elastic | `src/models/linear_elastic/` | Stable |
 | Bingham viscoplastic | `src/models/bingham/` | Stable (from Anura3D) |
 | Mohr-Coulomb strain softening | `src/models/mohr_coulomb_ss/` | Legacy + new arch in progress |
-| MC with strain rate | `src/models/mohr_coulomb_sr/` | Legacy + new arch in progress |
-| NorSand | `src/models/norsand/` | In development, no unit tests yet |
+| MC with strain rate | `src/models/mohr_coulomb_sr/` | New arch, tested, not complete (theory manual) |
+| NorSand | `src/models/norsand/` | New arch, tested, not complete (theory manual) |
+
+### Math and physics notes (typst)
+
+Derivations and model physics are written in typst, not Markdown. **All notes live in `notes/`**
+(no notes folders elsewhere), share `notes/template.typ`, and are compiled to a PDF next to each
+source after every edit (PDFs are gitignored):
+
+```bash
+typst compile notes/theory_manual.typ   # -> notes/theory_manual.pdf
+```
+
+Tie each equation to the `file:line` it verifies, and keep those references current.
+Record every design decision and every bug found (fixed, open, deferred, or legacy-only) as a row in
+the "Decision and bug log" chapter of `notes/theory_manual.typ`, in the same commit as the change.
+Software design docs (`ARCHITECTURE.md`, `CONVENTIONS.md`, `TODO.md`) stay in Markdown.
+
+### Design principles: GPU path (read before changing the architecture)
+
+Models must stay portable to GPU kernels. Full statement: `notes/theory_manual.typ`, chapter
+"Design principles: GPU path" (from `ARCHITECTURE.md` and `notes/future_considerations.md` §7).
+- Physics lives in `pure` procedures (`*_functions.f90`) on plain-data `*_params_t` / `*_state_t`:
+  no `class()`, allocatables, I/O or `error stop` there.
+- `*_params_t` / `*_state_t`: no allocatable components, procedure pointers or type-bound procedures.
+- Integrators are free procedures; the method and `integrator_params_t` are passed in, never stored
+  on a model.
+- The class layer (`csm_model_t` and extensions) is a thin CPU convenience; keep it shallow. Meet a
+  model's needs in the pure layer, not with more type-hierarchy levels. A model need not use the class
+  layer at all (e.g. Bingham).
+
+### Public API
+
+`src/critical-soil-models.f90` defines module `critical_soil_models`, the single module users import
+(like `fortplot`), with an `only` list as everywhere else: `use critical_soil_models, only: ...`. It is `private` by default and re-exports only the
+user-facing names. When adding a model or integrator, export its type, constructor and state helpers
+there and extend `test/test_public_api_suite.f90`, which compiles against that module alone.
+
+Each model provides (MCSS is the reference, `src/models/mohr_coulomb_ss/`):
+- a one-step constructor from labelled inputs, `<model>_model(...)`, built on pure
+  `<model>_params(...)`, `<model>_initial_state(params)` and `<model>_check_params(params)`;
+- PROPS/STATEV conversions as pure functions in `*_functions.f90` (the only place the index layout
+  appears), with a class-layer wrapper for PROPS (`*_from_props`). STATEV is the `state` argument itself;
+- names: `state_names` (deferred, labels the state array) and `<model>_props_names()`.
+Every user-facing helper has a pure form on plain data and a class-layer wrapper, so the GPU path
+never needs the class layer.
 
 ### Key Files
 
 - `fpm.toml` — build configuration; `stdlib` dependency path is `../../stdlib`
 - `ARCHITECTURE.md` — design decisions and rationale
-- `future_considerations.md` — deferred design questions
+- `notes/future_considerations.md` — deferred design questions
 
 ---
 
@@ -202,13 +228,20 @@ integer, parameter :: MAX_ITERATIONS = 1000
 
 ### Use Statements with `only` Clause
 
+**Always** write `use <module>, only: <names>`, including for this library's own public module
+(`use critical_soil_models, only: ...`). Fortran has no namespaces, so the `only` list is the only
+place a reader can see where each name comes from. A bare `use` needs a stated reason in a comment
+next to it (e.g. a test whose purpose is to import an entire module).
+
 ```fortran
 ! Good
 use iso_fortran_env, only: real64, int32
 use mod_csm_model, only: csm_model_t
+use critical_soil_models, only: wp, mcss_model_t, integrate_stress, INTEGRATION_EULER
 
-! Bad — pollutes namespace, hides dependencies
+! Bad — pollutes namespace, hides where names come from
 use iso_fortran_env
+use critical_soil_models
 ```
 
 ### Implicit None
@@ -337,8 +370,8 @@ end function
 ```fortran
 associate(p => state%mean_stress, &
           q => state%dev_stress,  &
-          c => model%state%c,     &
-          phi => model%state%phi)
+          c => state%c,           &
+          phi => state%phi)
    F = q - phi * p - c
 end associate
 ```

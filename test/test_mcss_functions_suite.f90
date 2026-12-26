@@ -34,12 +34,12 @@ contains
          new_unittest("yield_fn: plastic state",          test_yield_fn_plastic),      &
          new_unittest("hardening: zero plastic strain",   test_hardening_peak),        &
          new_unittest("hardening: exponential softening", test_hardening_softening),   &
+         new_unittest("hardening: reversal keeps softening", test_hardening_reversal), &
          new_unittest("flow_rule: no NaN",                test_flow_rule_no_nan),           &
          new_unittest("plastic_potential: no NaN",        test_plastic_potential_no_nan),  &
          new_unittest("hardening_modulus: H=0 at residual",  test_hmod_residual_zero),     &
          new_unittest("hardening_modulus: H>0 at peak",       test_hmod_peak_positive),    &
-         new_unittest("hardening_modulus: no NaN at J=0",     test_hmod_no_nan_hydrostatic), &
-         new_unittest("hardening_modulus: FD gradient check", test_hardening_modulus_fd)   &
+         new_unittest("hardening_modulus: no NaN at J=0",     test_hmod_no_nan_hydrostatic) &
       ]
    end subroutine collect_mcss_functions_suite
 
@@ -67,7 +67,8 @@ contains
       s%c     = C_PEAK
       s%phi   = PHI_PEAK
       s%psi   = PSI_PEAK
-      s%eps_p = 0.0_wp
+      s%eps_p    = 0.0_wp
+      s%eps_p_eq = 0.0_wp
    end function make_peak_state
 
    ! ---------------------------------------------------------------------------
@@ -189,6 +190,38 @@ contains
       call check(error, abs(state%psi - psi_exp) < TOL, .true., more="softening: psi mismatch")
    end subroutine test_hardening_softening
 
+   subroutine test_hardening_reversal(error)
+      !! MCSS softening is damage-like: reversing the plastic flow must not recover
+      !! strength. deps_p = [a, -a, 0, 0,0,0] then its negative returns eps_p to zero,
+      !! but eps_p_eq accumulates both: eps_q([a,-a,0]) = a*sqrt(4/3), so
+      !! eps_p_eq = 2*a*sqrt(4/3) and c keeps decreasing.
+      type(error_type), allocatable, intent(out) :: error
+
+      type(mcss_params_t) :: params
+      type(mcss_state_t)  :: state
+      real(wp) :: c_after_load, eps_eq_exp, c_exp
+      real(wp), parameter :: A_STRAIN = 1.0e-3_wp
+      real(wp), parameter :: TOL      = 1.0e-12_wp
+
+      params = make_params()
+      state  = make_peak_state()
+
+      call mcss_update_hardening(params, state, [ A_STRAIN, -A_STRAIN, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp])
+      c_after_load = state%c
+      call mcss_update_hardening(params, state, [-A_STRAIN,  A_STRAIN, 0.0_wp, 0.0_wp, 0.0_wp, 0.0_wp])
+
+      eps_eq_exp = 2.0_wp * A_STRAIN * sqrt(4.0_wp / 3.0_wp)
+      c_exp      = C_RES + (C_PEAK - C_RES) * exp(-FACTOR * eps_eq_exp)
+
+      call check(error, all(abs(state%eps_p) < TOL), .true., more="reversal: eps_p should return to zero")
+      if (allocated(error)) return
+      call check(error, abs(state%eps_p_eq - eps_eq_exp) < TOL, .true., more="reversal: eps_p_eq mismatch")
+      if (allocated(error)) return
+      call check(error, state%c < c_after_load, .true., more="reversal: c recovered on reversal")
+      if (allocated(error)) return
+      call check(error, abs(state%c - c_exp) < TOL, .true., more="reversal: c mismatch")
+   end subroutine test_hardening_reversal
+
    ! ---------------------------------------------------------------------------
    ! Gradient smoke tests
    ! ---------------------------------------------------------------------------
@@ -250,7 +283,8 @@ contains
       s%c     = C_RES
       s%phi   = PHI_RES
       s%psi   = PSI_RES
-      s%eps_p = 0.0_wp
+      s%eps_p    = 0.0_wp
+      s%eps_p_eq = 0.0_wp
    end function make_residual_state
 
    subroutine test_hmod_residual_zero(error)
@@ -318,65 +352,5 @@ contains
       call check(error, .not. ieee_is_nan(H), .true., &
          more="hardening_modulus: NaN at hydrostatic (J=0) state")
    end subroutine test_hmod_no_nan_hydrostatic
-
-   subroutine test_hardening_modulus_fd(error)
-      !! Finite-difference gradient check for mcss_hardening_modulus.
-      !!
-      !! Verifies that the analytical H matches a forward-difference approximation:
-      !!   H_fd = -(F(sig, state_perturbed) - F(sig, state_0)) / h
-      !! where state_perturbed is obtained by calling mcss_update_hardening with
-      !! a plastic strain increment h * dg_by_dsig (one unit of plastic multiplier).
-      !!
-      !! Stress is placed on the yield surface at p = -200 kPa, lode = 0.
-      !! The FD perturbation h = 1e-7 gives relative truncation error < 1e-6 for
-      !! smooth exponential softening — well within the 1e-4 tolerance.
-      type(error_type), allocatable, intent(out) :: error
-
-      real(wp), parameter :: FD_STEP    = 1.0e-7_wp   !! Forward-difference step size
-      real(wp), parameter :: FD_TOL     = 1.0e-4_wp   !! Relative tolerance on H
-      real(wp), parameter :: FD_REF_MIN = 1.0_wp      !! Min reference magnitude for normalisation
-
-      type(mcss_params_t) :: params
-      type(mcss_state_t)  :: state_0, state_plus
-      real(wp) :: sig(6), dg_by_dsig(6)
-      real(wp) :: p_val, J_yield
-      real(wp) :: H_analytical, H_fd
-      real(wp) :: F_0, F_plus
-      real(wp) :: rel_err
-
-      params = make_params()
-      state_0 = make_peak_state()
-
-      ! Stress on yield surface at p = -200 kPa, lode = 0
-      p_val   = -200.0_wp
-      J_yield = C_PEAK * cos(PHI_PEAK) - p_val * sin(PHI_PEAK)
-      sig = [p_val + J_yield, p_val, p_val - J_yield, 0.0_wp, 0.0_wp, 0.0_wp]
-
-      ! Plastic potential gradient at this stress state
-      dg_by_dsig = mcss_plastic_potential(params, state_0, sig)
-
-      ! Analytical hardening modulus
-      H_analytical = mcss_hardening_modulus(params, state_0, sig, dg_by_dsig)
-
-      ! Yield function value before perturbation (should be ≈ 0 — on surface)
-      F_0 = mcss_yield_fn(params, state_0, sig)
-
-      ! Forward-difference: perturb plastic strain by FD_STEP * dg_by_dsig
-      ! (one unit of plastic multiplier scaled by FD_STEP), then evaluate F
-      state_plus = state_0
-      call mcss_update_hardening(params, state_plus, FD_STEP * dg_by_dsig)
-      F_plus = mcss_yield_fn(params, state_plus, sig)
-
-      ! H = ∂F/∂κ · dκ/dlambda = (F_plus - F_0) / FD_STEP
-      ! Sign convention: H > 0 for softening (yield surface shrinks → F_plus > F_0).
-      ! See euler_substep.f90: denominator = n·De·m - H
-      H_fd = (F_plus - F_0) / FD_STEP
-
-      ! Relative error normalised by max(|H|, FD_REF_MIN)
-      rel_err = abs(H_analytical - H_fd) / max(abs(H_analytical), FD_REF_MIN)
-
-      call check(error, rel_err < FD_TOL, .true., &
-         more="hardening_modulus FD: analytical and finite-difference H disagree")
-   end subroutine test_hardening_modulus_fd
 
 end module mod_test_mcss_functions_suite

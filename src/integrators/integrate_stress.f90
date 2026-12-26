@@ -6,35 +6,43 @@
 ! without recompilation.
 !
 ! Named constants (use these — do not write bare string literals):
-!   INTEGRATION_EULER = "euler"
-!   INTEGRATION_CPA   = "cpa"
+!   INTEGRATION_EULER       = "euler"
+!   INTEGRATION_CUTTING_PLANE = "cutting_plane"  (cutting-plane return, Ortiz & Simo 1986)
+!   INTEGRATION_IMPLICIT    = "implicit"     (backward Euler return, fortnum solver;
+!                                             call implicit_return directly for its
+!                                             algorithmic tangent)
 
 module mod_integrate_stress
    use mod_csm_kinds,     only: wp
    use mod_csm_model,     only: csm_model_t
-   use mod_euler_substep, only: euler_substep, integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
-   use mod_cpa,           only: cpa_step
+   use mod_euler_substep,     only: euler_substep
+   use mod_cutting_plane,     only: cutting_plane
+   use mod_implicit_return,   only: implicit_return
+   use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    implicit none
    private
    public :: integrate_stress
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
-   public :: INTEGRATION_EULER, INTEGRATION_CPA
+   public :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT
 
-   character(len=*), parameter :: INTEGRATION_EULER = "euler"
-   character(len=*), parameter :: INTEGRATION_CPA   = "cpa"
+   character(len=*), parameter :: INTEGRATION_EULER      = "euler"
+   character(len=*), parameter :: INTEGRATION_CUTTING_PLANE = "cutting_plane"
+   character(len=*), parameter :: INTEGRATION_IMPLICIT      = "implicit"
 
 contains
 
-   subroutine integrate_stress(model, sig, deps, method, iparams)
+   subroutine integrate_stress(model, sig, state, deps, method, iparams)
       !! Integrate the stress state by one increment using the named method.
       !!
       !! model   — concrete csm_model_t (provides yield_fn, flow_rule, etc.)
       !! sig     — stress vector [6], updated in place
+      !! state   — state variables [model%n_state()], updated in place; start from model%initial_state
       !! deps    — strain increment [6]
       !! method  — integration method name; use the INTEGRATION_* constants
       !! iparams — tolerances and step-size limits (optional; defaults used if absent)
-      class(csm_model_t),        intent(inout)        :: model
+      class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)
+      real(wp),                  intent(inout)        :: state(:)
       real(wp),                  intent(in)           :: deps(6)
       character(len=*),          intent(in)           :: method
       type(integrator_params_t), intent(in), optional :: iparams
@@ -42,10 +50,13 @@ contains
       select case(trim(method))
 
       case(INTEGRATION_EULER)
-         call euler_substep(model, sig, deps, iparams)
+         call euler_substep(model, sig, state, deps, iparams)
 
-      case(INTEGRATION_CPA)
-         call cpa_step(model, sig, deps, iparams)
+      case(INTEGRATION_CUTTING_PLANE)
+         call cutting_plane(model, sig, state, deps, iparams)
+
+      case(INTEGRATION_IMPLICIT)
+         call implicit_return(model, sig, state, deps, iparams)
 
       case default
          error stop "integrate_stress: unknown integration method"

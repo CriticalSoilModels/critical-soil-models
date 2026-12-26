@@ -1,0 +1,49 @@
+name: fpm
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  # Fortran compilers (gfortran is the default via `variables` below; LFortran is optional)
+  - gfortran
+  - gcc
+  # - ifx_linux-64
+  # - ifx_win-64
+  # - intel-fortran-rt
+  # - flang
+  - lfortran
+
+  # Build tools
+  - fpm
+  # - cmake
+  # - ninja
+  # - meson
+
+  # Visualization
+  # - pyvista
+  # - paraview
+  # - gmsh
+  # - freecad
+
+  # Formatting and linting
+  - fortls
+  # - fprettify
+  # - findent
+
+  # Documentation
+  # - ford
+  # - graphviz
+
+  # Version control
+  - git
+  - pip
+  - pip:
+    - git+https://github.com/Fortran-FOSS-Programmers/ford.git
+
+# Default fpm to gfortran. LFortran is still installed for occasional checks
+# (`fpm test --compiler lfortran`); it is under active development and not required.
+# LFortran's --realloc-lhs-arrays flag lives in fpm.toml ([features]) so it is
+# not passed to gfortran. LFortran links with clang by default, which is not
+# installed, hence LFORTRAN_LINKER=gcc.
+variables:
+  FPM_FC: gfortran
+  LFORTRAN_LINKER: gcc

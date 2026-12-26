@@ -4,7 +4,7 @@
 
 - Decouple constitutive models from integration algorithms
 - Enable unit testing of yield functions, flow rules, and hardening laws independently
-- Share generic integrators (Euler substepping, Ortiz-Simo) across all models
+- Share generic integrators (Euler substepping, cutting-plane return) across all models
 - Set a single internal Voigt convention; translate at the solver boundary only
 
 ---
@@ -22,8 +22,9 @@ both the OOP interface and the GPU layer will share.
 
 **Step 2 — Write the OOP interface with math inside**
 
-Implement the five deferred procedures (`yield_fn`, `flow_rule`, `plastic_potential`,
-`update_hardening`, `elastic_stiffness`) directly on the concrete model type. Put the
+Implement the deferred procedures of `csm_model_t` (`yield_fn`, `flow_rule`,
+`plastic_potential`, `update_hardening`, `elastic_stiffness`, `hardening_modulus`, `n_state`,
+`initial_state`, `state_names`) directly on the concrete model type. Put the
 full constitutive math here. This keeps the physics readable and co-located with the
 type definition during the development phase.
 
@@ -45,11 +46,11 @@ explicit arguments — no `class()`, no dynamic dispatch.
 Update each deferred procedure to delegate to the corresponding pure function:
 
 ```fortran
-function mcss_yield_fn_method(self, sig) result(F)
+function mcss_yield_fn_method(self, sig, state) result(F)
    class(mcss_model_t), intent(in) :: self
-   real(dp),            intent(in) :: sig(6)
+   real(dp),            intent(in) :: sig(6), state(:)
    real(dp) :: F
-   F = mcss_yield_fn(self%params, self%state, sig)  ! one line
+   F = mcss_yield_fn(self%params, mcss_state_from_statev(state), sig)  ! one line
 end function
 ```
 
@@ -73,17 +74,17 @@ refactor to GPU-callable form (Steps 4–5) is mechanical, not a redesign.
 ├─────────────────────────────────────────────┤
 │  OOP integrators (CPU / research path)      │  ← src/integrators/
 │  - euler_substep (class(csm_model_t))       │
-│  - ortiz_simo                               │
+│  - cutting_plane                            │
 │  (know nothing about any specific model)    │
 ├─────────────────────────────────────────────┤
 │  Abstract model type  (csm_model_t)         │  ← src/core/
 │  - deferred: yield_fn, flow_rule,           │
 │    plastic_potential, update_hardening,     │
-│    elastic_stiffness, snapshot, restore     │
+│    elastic_stiffness, n_state, initial_state│
 ├─────────────────────────────────────────────┤
 │  Concrete OOP models  (*_model.f90)         │  ← src/models/*/
 │  - extend csm_model_t                       │
-│  - hold params_t + state_t                  │
+│  - hold params_t; state is an argument      │
 │  - deferred procedures are thin wrappers    │
 │    around the pure function layer below     │
 ├─────────────────────────────────────────────┤
@@ -99,7 +100,7 @@ refactor to GPU-callable form (Steps 4–5) is mechanical, not a redesign.
 │  - shared by OOP and pure function layers   │
 │  - SoA building blocks for MPM consumers   │
 ├─────────────────────────────────────────────┤
-│  Shared infrastructure                      │  ← src/invariants/, src/conventions/
+│  Shared infrastructure                      │  ← csm-tensors (fpm dependency)
 │  - stress/strain invariants                 │
 │  - Voigt convention translation             │
 └─────────────────────────────────────────────┘
@@ -121,7 +122,7 @@ integrators use this convention internally. Translation to/from solver conventio
 only at the UMAT boundary.
 
 ```fortran
-! src/conventions/voigt_conventions.f90
+! csm-tensors: src/voigt/voigt_conventions.f90
 module mod_voigt_conventions
 
   integer, parameter :: ANURA3D_ORDER(6) = [1, 2, 3, 4, 6, 5]
@@ -137,29 +138,32 @@ end module
 
 ## Layer 2: Abstract Model Type
 
-The model type carries both **parameters** (fixed, set from PROPS) and **state** (evolving,
-maps to/from STATEV). Stress is always passed separately — the integrator owns stress.
+The model type carries **parameters** only (fixed, set from PROPS). **Stress and state are always
+passed separately**, and belong to the caller: STRESS and STATEV in a UMAT, one column per particle in
+an MPM code. `state` is a flat array of `model%n_state()` numbers whose layout only the model knows;
+a virgin point starts from `model%initial_state(state)`. One model object can therefore serve every
+point made of that material, and several threads at once.
 
 ```fortran
 ! src/model_base/csm_model.f90
 type, abstract :: csm_model_t
   ! No stress. No flat PROPS/STATEV arrays.
-  ! Concrete types define their own named param + state fields.
+  ! Concrete types define their own named param fields.
 contains
   procedure(yield_iface),     deferred :: yield_fn
-    ! F = model%yield_fn(stress)
+    ! F = model%yield_fn(sig, state)
 
   procedure(flow_iface),      deferred :: flow_rule
-    ! dF_by_dsig = model%flow_rule(sig)      [yield surface gradient]
+    ! dF_by_dsig = model%flow_rule(sig, state)      [yield surface gradient]
 
   procedure(potential_iface), deferred :: plastic_potential
-    ! dG_by_dsig = model%plastic_potential(sig)  [flow direction, non-associated]
+    ! dG_by_dsig = model%plastic_potential(sig, state)  [flow direction, non-associated]
 
   procedure(harden_iface),    deferred :: update_hardening
-    ! call model%update_hardening(deps_p)    [updates internal state]
+    ! call model%update_hardening(state, deps_p)    [updates state]
 
   procedure(stiff_iface),     deferred :: elastic_stiffness
-    ! stiff_e = model%elastic_stiffness()    [6x6, depends only on current state]
+    ! stiff_e = model%elastic_stiffness(state)    [6x6, depends only on current state]
 
 end type
 ```
@@ -173,10 +177,6 @@ type, extends(csm_model_t) :: mcss_model_t
   real(dp) :: c_peak, c_res
   real(dp) :: phi_peak, phi_res
   real(dp) :: psi_peak, psi_res, shape_factor
-
-  ! --- state (evolves, maps to/from STATEV) ---
-  real(dp) :: c, phi, psi
-  real(dp) :: eps_p(6)
 contains
   procedure :: yield_fn          => mcss_yield_fn
   procedure :: flow_rule         => mcss_flow_rule
@@ -195,18 +195,18 @@ model-specific code.
 
 ```fortran
 ! src/integrators/euler_substep.f90
-subroutine euler_substep(model, sig, deps, ftol, stol)
-  class(csm_model_t), intent(inout) :: model
-  real(dp), intent(inout) :: sig(6)
+subroutine euler_substep(model, sig, state, deps, ftol, stol)
+  class(csm_model_t), intent(in) :: model
+  real(dp), intent(inout) :: sig(6), state(:)
   real(dp), intent(in)    :: deps(6)
   real(dp), intent(in)    :: ftol, stol
 
   ! 1. elastic predictor
-  stiff_e = model%elastic_stiffness()
+  stiff_e = model%elastic_stiffness(state)
   sig_tr  = sig + matmul(stiff_e, deps)
 
   ! 2. check yield
-  F = model%yield_fn(sig_tr)
+  F = model%yield_fn(sig_tr, state)
   if (F < ftol) then
     sig = sig_tr; return   ! elastic step
   end if
@@ -216,10 +216,10 @@ subroutine euler_substep(model, sig, deps, ftol, stol)
 
   ! 4. substep loop
   do while (t_sub < 1.0)
-    dG_by_dsig = model%plastic_potential(sig)
-    dF_by_dsig = model%flow_rule(sig)
+    dG_by_dsig = model%plastic_potential(sig, state)
+    dF_by_dsig = model%flow_rule(sig, state)
     ! ... compute dsig_1, dsig_2, err_rel ...
-    call model%update_hardening(deps_p)
+    call model%update_hardening(state, deps_p)
     ! ... accept/reject step, adjust dt_sub ...
   end do
 
@@ -230,32 +230,29 @@ end subroutine
 
 ## Layer 4: UMAT Wrapper (thin)
 
-The UMAT is the only place that knows about PROPS indexing, STATEV layout, and solver
-conventions. Everything below this layer uses named fields and internal conventions.
+The UMAT is the only layer that sees the solver arrays and conventions. PROPS indexing and
+the STATEV layout are written once, in the pure conversions of `*_functions.f90`
+(`mcss_params_from_props`, `mcss_iparams_from_props`, `mcss_state_from_statev`,
+`mcss_statev_from_state`). STATEV is the `state` argument itself. Everything below this
+layer uses named fields and internal conventions. Sketch of `umat_mcss`:
 
 ```fortran
-subroutine umat_mc_strain_softening(STRESS, STATEV, DDSDDE, ..., PROPS, ...)
+subroutine umat_mcss(STRESS, STATEV, DDSDDE, ..., PROPS, ...)
 
-  ! 1. Unpack — positional indexing lives only here
-  model = mcss_from_props(PROPS)       ! params
-  call mcss_load_state(model, STATEV)  ! state
+  ! 1. Unpack (layout: mcss_functions.f90, "PROPS / STATEV")
+  model = mcss_from_props(PROPS)       ! params + integrator settings
 
-  ! 2. Translate to internal convention
-  sig  = to_internal(STRESS, ANURA3D_ORDER)
-  deps = to_internal(DSTRAN, ANURA3D_ORDER)
+  ! 2. Inflate to 6 components (Abaqus order is the internal order: no reordering)
+  sig6 = inflate(STRESS(1:NTENS), ptype)
 
-  ! 3. Integrate (choice of integrator is a parameter)
-  call euler_substep(model, sig, deps, ftol=PROPS(11), stol=1e-4_dp)
-  ! or: call ortiz_simo(model, sig, dstran, ...)
+  ! 3. Integrate; the integrator comes from the CMNAME suffix
+  call integrate_stress(model, sig6, STATEV(1:MCSS_NSTATEV), dstran6, method=integrator_name(CMNAME), iparams=iparams)
 
-  ! 4. Translate back
-  STRESS = from_internal(sig, ANURA3D_ORDER)
+  ! 4. Deflate
+  STRESS(1:NTENS) = deflate(sig6, ptype)
 
-  ! 5. Pack state
-  call mcss_save_state(model, STATEV)
-
-  ! 6. Tangent stiffness
-  DDSDDE = deflate_stiffness(model%elastic_stiffness(), ptype)
+  ! 5. Tangent stiffness (elastic for now; elastoplastic_tangent exists, see the theory manual)
+  DDSDDE(1:NTENS, 1:NTENS) = deflate_stiffness(model%elastic_stiffness(STATEV(1:MCSS_NSTATEV)), ptype)
 
 end subroutine
 ```
@@ -267,33 +264,33 @@ end subroutine
 The modified Euler substep needs to temporarily advance state for the second estimate
 then roll back. The two paths handle this differently:
 
-**OOP integrator (CPU path):** uses the `snapshot` / `restore` deferred procedures.
-The integrator holds an opaque `real(dp), allocatable :: saved(:)` — it never
-interprets the contents. Index layout lives only inside each model's implementation.
+**OOP integrator (CPU path):** copies the state array, `real(dp) :: saved(size(state))`. It never
+interprets the contents: the index layout lives only inside each model's implementation. (Until
+2026-12-26 the model held its state, and `snapshot` / `restore` procedures did this.)
 
 ```fortran
-call model%snapshot(saved)
-call model%update_hardening(deps_p1)
-call euler_step(model, sig1, ...)
-call model%restore(saved)
+saved = state
+call model%update_hardening(state, deps_p1)
+call euler_step(model, sig1, state, ...)
+state = saved
 ```
 
 **Flat integrator (GPU path):** because `*_state_t` is a POD type with no allocatables,
-snapshot/restore is a plain Fortran struct assignment — fixed-size, stack-allocated,
+saving and undoing the state is a plain Fortran struct assignment — fixed-size, stack-allocated,
 no subroutine call needed. This is GPU-safe and avoids any heap allocation inside a kernel.
 
 ```fortran
 pure subroutine mcss_euler_substep(params, state, sig, deps, ftol, stol)
    type(mcss_state_t) :: saved_state   ! stack copy — compiler knows the size
 
-   saved_state = state                 ! snapshot
+   saved_state = state                 ! save
    call mcss_update_hardening(params, state, deps_p1)
    ! ... compute error ...
-   if (err > stol) state = saved_state ! restore
+   if (err > stol) state = saved_state ! undo
 end subroutine
 ```
 
-This is the payoff of requiring POD structs: snapshot/restore on GPU costs nothing
+This is the payoff of requiring POD structs: undoing a step on GPU costs nothing
 beyond a stack frame copy, with no abstraction overhead.
 
 ## Params vs state split
@@ -304,10 +301,10 @@ Both params and state are POD types (no allocatables, no procedure pointers).
   `G`, `phi_peak`. No wrapping overhead — params are read in every procedure and the
   extra indirection adds noise for no benefit. The OOP model holds `model%params`.
 
-- **State** (`*_state_t`, evolves during integration): separate named type held as
-  `model%state`. Accessed as `self%state%c`, `self%state%eps_p` etc. Separation means
-  snapshot/restore is a clean struct copy, and the integrator never needs to know what
-  fields exist. For the pure function layer, state is passed explicitly and returned by
+- **State** (`*_state_t`, evolves during integration): separate named type in the
+  pure layer (`state%c`, `state%eps_p`), and a flat array in the class layer. The model converts between
+  the two (`mcss_state_from_statev`, `mcss_statev_from_state`), so the integrator never needs to know
+  what fields exist. For the pure function layer, state is passed explicitly and returned by
   `intent(inout)` — the caller (MPM loop) owns the storage.
 
 Both types are the SoA building blocks for MPM consumers: `real(dp) :: G(n_points)` in
@@ -315,7 +312,7 @@ the MPM code is just the SoA version of `params%G`.
 
 **Hard rule:** `*_params_t` and `*_state_t` must never contain allocatable members,
 pointers, or type-bound procedures. This is not a style preference — it is what makes
-struct assignment a safe, fixed-size stack copy inside GPU kernels (snapshot/restore in
+struct assignment a safe, fixed-size stack copy inside GPU kernels (undoing a trial step in
 the flat integrator), and what allows MPM consumers to build SoA layouts from scalar
 fields.
 
@@ -332,21 +329,15 @@ fields.
 src/
 ├── critical-soil-models.f90       ← top-level re-export
 │
-├── conventions/                   ← Voigt ordering, inflate/deflate, problem types
-│   └── voigt_conventions.f90      ← kept at top level so finite strain wrappers
-│                                     can use it independently of core/
 ├── core/                          ← framework only: abstract base type
 │   └── csm_model.f90
 │
+├── capi/                          ← bind(C) layer for external tools (csm.jl); wraps the
+│   └── csm_capi_mcss.f90             pure functions, plus integrate_stress
+│
 ├── integrators/                   ← generic integrators, no model-specific code
 │   ├── euler_substep.f90
-│   └── ortiz_simo.f90             ← future
-│
-├── invariants/                    ← future separate library; kept here until stable
-│   ├── stress_invariants.f90
-│   ├── stress_invariant_deriv.f90
-│   ├── strain_invariants.f90
-│   └── strain_invariant_deriv.f90
+│   └── cutting_plane.f90          ← future
 │
 ├── models/                        ← all concrete model implementations
 │   ├── linear_elastic/
@@ -360,10 +351,13 @@ src/
 │   │   ├── mcss_functions.f90
 │   │   └── umat_mcss.f90
 │   ├── mohr_coulomb_sr/
+│   │   ├── mcsr_types.f90
 │   │   ├── mcsr_model.f90
 │   │   ├── mcsr_functions.f90
 │   │   └── umat_mcsr.f90
 │   └── norsand/
+│       ├── norsand_types.f90
+│       ├── norsand_functions.f90
 │       ├── norsand_model.f90
 │       └── umat_norsand.f90
 │
@@ -376,28 +370,25 @@ Each model directory contains exactly three files:
 - `*_model.f90` — defines `*_params_t` and `*_state_t` POD structs; extends
   `csm_model_t`; deferred procedures are thin wrappers that delegate to `*_functions.f90`
 - `*_functions.f90` — pure constitutive math (`!$acc routine seq`); takes params and
-  state as explicit arguments; no `class()`; GPU-callable; independently unit-testable;
-  also contains model-specific flat integrators for HPC use
-- `umat_*.f90` — thin wrapper; only place PROPS/STATEV indexing and solver convention
-  translation appear
+  state as explicit arguments; no `class()`; GPU-callable; independently unit-testable.
+  Also the pure PROPS/STATEV conversions (the only place their index layout appears) and
+  the pure one-step initialisation (`mcss_params`, `mcss_initial_state`, `mcss_check_params`).
+  Every user-facing helper has this pure form and a class-layer wrapper in `*_model.f90`.
+- `umat_*.f90` — thin wrapper over the solver arrays and conventions; calls the class-layer
+  PROPS/STATEV wrappers
 
 ---
 
 ## Invariants library
 
-`src/invariants/` contains stress and strain invariant calculations (p, q, Lode angle,
-derivatives). These are general continuum mechanics utilities with no dependency on soil
-behaviour — long-term they belong in a separate library that this one references as an
-fpm dependency.
+Stress and strain invariants (p, q, Lode angle, their derivatives), the Voigt helpers and
+conventions, the elastic conversions, and the `wp` kind (`mod_csm_kinds`) live in the separate
+library `csm-tensors` (`../csm-tensors`), an fpm dependency. They moved there on 2026-09-30 with
+their tests and unchanged module names, so `use` statements here did not change.
+`element-driver` and `fumat` use the same library, so each quantity is defined once.
 
-They are kept here deliberately until:
-- All invariant functions have passing tests
-- Voigt convention is fully aligned with the internal `[11, 22, 33, 12, 13, 23]` standard
-- Function signatures are stable enough that extraction won't require chasing changes
-  across two repos
-
-Do not add soil-model-specific logic to `src/invariants/`. It should remain pure
-tensor/mechanics math so extraction is clean when the time comes.
+Do not add soil-model-specific logic to `csm-tensors`. It stays pure tensor/mechanics math;
+yield functions and anything model-specific stay here.
 
 ## Type hierarchy (small strain vs finite strain)
 
@@ -420,19 +411,26 @@ existing code.
 `src/critical-soil-models.f90` exports two levels of interface:
 
 **Level 1 — Model types directly (primary API)**
-Users construct a model, load state, and call integrators themselves. No UMAT involved.
+Users construct a model, keep the stress and state arrays, and call integrators themselves. No UMAT involved.
 Suitable for test drivers, calibration tools, and custom solvers.
 
 ```fortran
-use critical_soil_models, only: mcss_model_t, mcss_from_props, &
-                                 mcss_load_state, mcss_save_state, &
-                                 euler_substep
+use critical_soil_models, only: mcss_model_t, mcss_model, integrator_params_t, &
+                                 integrate_stress, INTEGRATION_EULER
 
 type(mcss_model_t) :: model
-model = mcss_from_props(props)
-call mcss_load_state(model, statev)
-call euler_substep(model, sig, deps, ftol=1e-8_dp, stol=1e-4_dp)
+model = mcss_model(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                   phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                   factor=100.0_wp)
+allocate(state(model%n_state()))
+call model%initial_state(state)      ! virgin point: peak strength
+call integrate_stress(model, sig, state, deps, INTEGRATION_EULER, integrator_params_t(ftol=1.0e-8_wp))
 ```
+
+From solver arrays instead: `model = mcss_from_props(props)`, and pass `statev` as the state
+(`mcss_set_params` and `mcss_initial_statev` build `props` and `statev` from labelled inputs).
+Pure equivalents for the functional / GPU path: `mcss_params`, `mcss_initial_state`,
+`mcss_params_from_props`, `mcss_state_from_statev`.
 
 **Level 2 — UMAT wrappers (solver integration)**
 Thin adapters for Abaqus, Anura3D, etc. Call the same model types internally.
@@ -451,4 +449,6 @@ code that works across models (e.g. a single-element driver that accepts any
       or MCSS (real-world complexity)?
 - [ ] Integrator tolerance parameters: pass as arguments (current) or store inside
       the model type alongside yield_tol / max_iters?
-- [ ] Tangent stiffness (DDSDDE): elastic-only for now, consistent tangent later.
+- [ ] Tangent stiffness (DDSDDE): the UMATs still return the elastic stiffness. The continuum
+      tangent exists (`csm_model_t%elastoplastic_tangent`, `continuum_tangent`; theory manual,
+      "Continuum elastoplastic tangent"); switching the UMAT needs `UNSYMM` for non-associated flow.

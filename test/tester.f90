@@ -4,21 +4,20 @@ program tester
     use testdrive, only : run_testsuite, new_testsuite, testsuite_type, &
       & select_suite, run_selected, get_argument, test_failed, init_color_output
   
-    use mod_test_stress_invariants_suite, only : collect_stress_invariants_suite
-    use mod_test_stress_invar_deriv_suite, only: collect_stress_invar_deriv_suite
-    use mod_test_strain_invariants_suite, only: collect_strain_invariants_suite
-    use mod_test_strain_invar_deriv_suite, only: collect_strain_invar_deriv_suite
     use mod_test_linear_elastic_suite, only: collect_linear_elastic_suite
     use mod_test_cmname_parser_suite,   only: collect_cmname_parser_suite
-    use mod_test_mcss_functions_suite,      only: collect_mcss_functions_suite
-    use mod_test_abbo_sloan_presets_suite,  only: collect_abbo_sloan_presets_suite
-    use mod_test_mcss_integration_suite,   only: collect_mcss_integration_suite
-    use mod_test_mcsr_integration_suite,   only: collect_mcsr_integration_suite
-    use mod_test_mcsr_umat_suite,          only: collect_mcsr_umat_suite
-    use mod_test_mcss_umat_suite,          only: collect_mcss_umat_suite
-    use mod_test_norsand_functions_suite,    only: collect_norsand_functions_suite
-    use mod_test_norsand_integration_suite, only: collect_norsand_integration_suite
-    use mod_test_norsand_umat_suite,        only: collect_norsand_umat_suite
+    use mod_test_mcss_functions_suite, only: collect_mcss_functions_suite
+    use mod_test_mcss_derivatives_suite, only: collect_mcss_derivatives_suite
+    use mod_test_mcss_single_element_suite, only: collect_mcss_single_element_suite
+    use mod_test_public_api_suite, only: collect_public_api_suite
+    use mod_test_umat_suite, only: collect_umat_suite
+    use mod_test_bingham_suite, only: collect_bingham_suite
+    use mod_test_tangent_suite, only: collect_tangent_suite
+    use mod_test_implicit_return_suite, only: collect_implicit_return_suite
+    use mod_test_capi_suite, only: collect_capi_suite
+    use mod_test_norsand_suite, only: collect_norsand_suite
+    use mod_test_abbo_sloan_presets_suite, only: collect_abbo_sloan_presets_suite
+    use mod_test_mcsr_suite, only: collect_mcsr_suite
     implicit none
     integer :: stat, is
     
@@ -32,21 +31,20 @@ program tester
   
     ! Make a list of the test suites from the differnt modules
     testsuites = [ &
-      new_testsuite("test_stress_invar_suite", collect_stress_invariants_suite), &
-      new_testsuite("test_stress_invar_deriv_suite", collect_stress_invar_deriv_suite), &
-      new_testsuite("test_strain_invar_suite", collect_strain_invariants_suite),&
-      new_testsuite("test_strain_invar_deriv_suite", collect_strain_invar_deriv_suite), &
       new_testsuite("test_linear_elastic",   collect_linear_elastic_suite), &
       new_testsuite("test_cmname_parser",    collect_cmname_parser_suite),  &
-      new_testsuite("test_mcss_functions",      collect_mcss_functions_suite),     &
-      new_testsuite("test_abbo_sloan_presets",  collect_abbo_sloan_presets_suite), &
-      new_testsuite("test_mcss_integration",   collect_mcss_integration_suite),   &
-      new_testsuite("test_mcsr_integration",   collect_mcsr_integration_suite),   &
-      new_testsuite("test_mcsr_umat",          collect_mcsr_umat_suite),           &
-      new_testsuite("test_mcss_umat",          collect_mcss_umat_suite),           &
-      new_testsuite("test_norsand_functions",    collect_norsand_functions_suite),    &
-      new_testsuite("test_norsand_integration", collect_norsand_integration_suite), &
-      new_testsuite("test_norsand_umat",        collect_norsand_umat_suite)         &
+      new_testsuite("test_mcss_functions",  collect_mcss_functions_suite), &
+      new_testsuite("test_mcss_derivatives", collect_mcss_derivatives_suite), &
+      new_testsuite("test_mcss_single_element", collect_mcss_single_element_suite), &
+      new_testsuite("test_public_api", collect_public_api_suite), &
+      new_testsuite("test_umat", collect_umat_suite), &
+      new_testsuite("test_bingham", collect_bingham_suite), &
+      new_testsuite("test_tangent", collect_tangent_suite), &
+      new_testsuite("test_implicit_return", collect_implicit_return_suite), &
+      new_testsuite("test_capi", collect_capi_suite), &
+      new_testsuite("test_norsand", collect_norsand_suite), &
+      new_testsuite("test_abbo_sloan_presets", collect_abbo_sloan_presets_suite), &
+      new_testsuite("test_mcsr", collect_mcsr_suite) &
       ]
     ! Make the output colorful
     call init_color_output(.True.)

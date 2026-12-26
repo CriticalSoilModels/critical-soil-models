@@ -21,23 +21,82 @@ Geotechnical engineers spend too much time reimplementing and debugging constitu
 
 ### Bingham Viscoplastic
 - Ported from Anura3D
-- Stable implementation, not yet integrated into the new architecture or unit tested
+- A direct stress update, outside the generic integrators; unit tested, no UMAT wrapper yet
 
 ### Mohr-Coulomb Strain Softening (MCSS)
 - Associative or non-associative MC model with exponential softening of cohesion and friction angle from peak to residual
-- Both legacy and new-architecture implementations exist
-- Function-level and integration-level unit tests pass
-- Hardening modulus derivatives pending finite-difference verification before production use
+- Derivatives checked by finite differences; Euler, cutting-plane and implicit integrators
+- C interface for use from other languages (`src/capi/`)
 
 ### Mohr-Coulomb with Strain Rate (MCSR)
 - MC model with rate-dependent elastic moduli and yield parameters via an inertial coefficient
 - Based on [Zambrano-Cruzatty et al. (2024)](https://doi.org/10.1680/jgeot.21.00192)
-- Both legacy and new-architecture implementations exist
-- Integration tests cover elastic steps, plastic return mapping, and agreement between the Euler and cutting-plane integrators
+- Tested, but **not complete**: the viscous terms of the original code are missing
+- Call `model%update_rate` before each `integrate_stress` (the UMAT does)
 
 ### NorSand
-- Legacy implementation only
-- Not yet integrated into the new architecture or unit tested
+- Critical state model; hardening law from [Jefferies & Shuttle (2005)](https://doi.org/10.1061/40771(169)9)
+- Tested, but **not complete**: no internal cap or strain-rate effects, and not compared with test data
+
+What is missing in each model is listed in `notes/theory_manual.typ`.
+
+---
+
+## Usage
+
+Everything user-facing comes from one module. Import what you use with an `only` list, so it stays
+clear where each name comes from (Fortran has no namespaces):
+
+```fortran
+use critical_soil_models, only: wp, mcss_model_t, mcss_model, &
+                                integrator_params_t, integrate_stress, INTEGRATION_EULER
+
+type(mcss_model_t) :: model
+real(wp) :: sig(6), deps(6)
+real(wp), allocatable :: state(:)   ! state variables, kept by you like the stress
+
+model = mcss_model(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
+                   phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
+                   factor=100.0_wp)                        ! parameters checked
+allocate(state(model%n_state()))
+call model%initial_state(state)                             ! virgin: peak strength
+call integrate_stress(model, sig, state, deps, INTEGRATION_EULER, integrator_params_t(ftol=1.0e-8_wp))
+```
+
+It exports the working precision `wp`, the base type `csm_model_t`, the stress integrators
+(`integrate_stress` with `INTEGRATION_EULER` or `INTEGRATION_CUTTING_PLANE`, and `integrator_params_t`),
+the continuum tangent (`model%elastoplastic_tangent`, `continuum_tangent`), and for each model:
+
+- a one-step constructor from labelled inputs (`mcss_model(...)`, `linear_elastic_model(G=, nu=)`);
+- the same in pure form on plain data, for the functional / GPU path (`mcss_params(...)`,
+  `mcss_initial_state(params)`, `mcss_check_params(params)`);
+- PROPS / STATEV helpers for UMAT-style input: `mcss_set_params(...)` builds `PROPS` from labelled
+  inputs, `mcss_initial_statev(...)` builds `STATEV`, `mcss_from_props` reads `PROPS`, and
+  `STATEV` is passed as the state (pure forms: `mcss_params_from_props`,
+  `mcss_state_from_statev`, `mcss_statev_from_state`);
+- labels: `model%state_names()` names each state variable, and
+  `mcss_props_names()` names each PROPS entry.
+
+MCSS PROPS has 18 entries: `G, nu, c_peak, c_res, phi_peak, phi_res, psi_peak, psi_res` (angles in
+degrees), `factor, yield_tol, max_substeps, dt_min`, then the optional Abbo–Sloan constants
+`lode_t, A1, A2, B1, B2, smooth_coeff`. The integrator is chosen by the CMNAME suffix
+(`_INTEG_CUTTING_PLANE`), not by PROPS. A complete simple-shear example is in `example/demo.f90`:
+
+```bash
+fpm run --example demo
+```
+
+Solvers using the Abaqus-style interface link the external `UMAT` subroutine (`src/umat.f90`) instead.
+
+All models and the UMAT use **Abaqus Voigt order** `[11, 22, 33, 12, 13, 23]` with engineering shear
+strains. If your solver uses another order, convert before and after the call:
+
+```fortran
+use critical_soil_models, only: to_internal, from_internal, ANURA3D_ORDER
+sig    = to_internal(sig_anura3d, ANURA3D_ORDER)     ! solver order -> Abaqus order
+sig_anura3d = from_internal(sig, ANURA3D_ORDER)      ! Abaqus order -> solver order
+```
+Stress/strain invariants and Voigt helpers live in the companion library `csm-tensors`.
 
 ---
 
@@ -69,7 +128,8 @@ This installs the compilers, [fpm](https://fpm.fortran-lang.org/) (build tool), 
 | lfortran | ✓ | ✓ | ✓ |
 | gfortran | ✓ | ✓ | ✓ |
 
-> **Note:** gfortran has a known runtime crash with the test suite on this project. Use ifx or lfortran instead.
+> **Note:** the test suite is run locally with gfortran 15 and a development build of LFortran. Older LFortran
+> releases may not build it.
 
 ---
 
@@ -107,10 +167,10 @@ fpm @ifx_test
 fpm @ifx_debug
 
 # Run a specific test suite
-fpm @ifx_test -- test_norsand_integration
+fpm @ifx_test -- test_norsand
 
 # Run a specific test by name
-fpm @ifx_test -- test_norsand_integration "elastic step: euler and cpa identical"
+fpm @ifx_test -- test_norsand "shear modulus follows the pressure"
 
 # Build without running tests
 fpm @ifx

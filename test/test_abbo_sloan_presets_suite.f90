@@ -25,8 +25,8 @@ contains
 
       asp = abbo_sloan_preset(25.0_wp)
 
-      call check(error, abs(asp%lode_tr - 0.436332312998582_wp) < tol, .True., &
-                 more = "25 deg: lode_tr mismatch")
+      call check(error, abs(asp%lode_t - 0.436332312998582_wp) < tol, .True., &
+                 more = "25 deg: lode_t mismatch")
       if (allocated(error)) return
       call check(error, abs(asp%A1 - 1.432052062044227_wp) < tol, .True., &
                  more = "25 deg: A1 mismatch")
@@ -51,8 +51,8 @@ contains
 
       asp = abbo_sloan_preset(29.5_wp)
 
-      call check(error, abs(asp%lode_tr - 0.514872129338327_wp) < tol, .True., &
-                 more = "29.5 deg: lode_tr mismatch")
+      call check(error, abs(asp%lode_t - 0.514872129338327_wp) < tol, .True., &
+                 more = "29.5 deg: lode_t mismatch")
       if (allocated(error)) return
       call check(error, abs(asp%A1 - 7.138654723242414_wp) < tol, .True., &
                  more = "29.5 deg: A1 mismatch")
@@ -75,8 +75,8 @@ contains
 
       asp = abbo_sloan_preset(27.0_wp)
 
-      call check(error, abs(asp%lode_tr - 0.514872129338327_wp) < tol, .True., &
-                 more = "default: lode_tr should match 29.5 deg set")
+      call check(error, abs(asp%lode_t - 0.514872129338327_wp) < tol, .True., &
+                 more = "default: lode_t should match 29.5 deg set")
       if (allocated(error)) return
       call check(error, abs(asp%A1 - 7.138654723242414_wp) < tol, .True., &
                  more = "default: A1 should match 29.5 deg set")

@@ -1,3 +1,6 @@
+> Describes the first port, on the older interface. The current one, what was corrected and what is
+> missing: `theory_manual.typ`, NorSand chapter.
+
 # NorSand Implementation Notes
 
 ## Source

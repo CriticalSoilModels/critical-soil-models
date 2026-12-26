@@ -20,6 +20,7 @@ module mod_le_functions
    public :: le_plastic_potential
    public :: le_update_hardening
    public :: le_elastic_stiffness
+   public :: le_check_params
 
 contains
 
@@ -64,5 +65,18 @@ contains
       real(wp) :: stiff_e(6,6)
       stiff_e = calc_stiffness_GK(params%G, calc_K_from_G_nu(params%G, params%nu))
    end function le_elastic_stiffness
+
+   pure function le_check_params(params) result(message)
+      !! Empty if the parameters are usable; otherwise what is wrong.
+      type(le_params_t), intent(in) :: params
+      character(len=:), allocatable :: message
+
+      message = ""
+      if (.not. params%G > 0.0_wp) then
+         message = "G must be positive"
+      else if (.not. (params%nu > -1.0_wp .and. params%nu < 0.5_wp)) then
+         message = "nu must be in (-1, 0.5)"
+      end if
+   end function le_check_params
 
 end module mod_le_functions

@@ -1,7 +1,7 @@
 module mod_abbo_sloan_presets
    !! Factory function for Abbo & Sloan (1995) corner-rounding constants.
    !!
-   !! The Abbo-Sloan yield surface uses five constants (lode_tr, A1, A2, B1, B2)
+   !! The Abbo-Sloan yield surface uses five constants (lode_t, A1, A2, B1, B2)
    !! that depend on the chosen transition Lode angle. This module provides
    !! pre-calibrated sets for the two published angles (25° and 29.5°).
    !! The 30° case is excluded — the formula is singular there (cos(90°) = 0).
@@ -29,7 +29,7 @@ contains
 
       case (250)   ! 25.0°
          asp = abbo_sloan_params_t( &
-            lode_tr      = 0.436332312998582_wp,  &
+            lode_t      = 0.436332312998582_wp,  &
             A1           = 1.432052062044227_wp,   &
             A2           = 0.406941858374615_wp,   &
             B1           = 0.544290524902313_wp,   &
@@ -38,7 +38,7 @@ contains
 
       case default ! 29.5° — and fallback for any unrecognised angle
          asp = abbo_sloan_params_t( &
-            lode_tr      = 0.514872129338327_wp,  &
+            lode_t      = 0.514872129338327_wp,  &
             A1           = 7.138654723242414_wp,   &
             A2           = 6.112267270920612_wp,   &
             B1           = 6.270447753139589_wp,   &

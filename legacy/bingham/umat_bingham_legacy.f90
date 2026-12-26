@@ -1,3 +1,6 @@
+! LEGACY REFERENCE COPY (2026-09-30) of src/models/bingham/umat_bingham.f90 before cleanup.
+! Not compiled (outside src/). Kept to compare against; see notes/theory_manual.typ, Bingham chapter.
+
 module mod_bingham
    !! This module does this thingw
    use mod_csm_kinds, only: wp
