@@ -8,7 +8,7 @@
 ! physics, UMAT wrappers, CMNAME parsing) stay private to the library. Each model's
 ! PROPS/STATEV helpers come in two forms: pure functions on plain data (e.g.
 ! mcss_params_from_props, mcss_state_from_statev; the functional / GPU path) and the
-! class-layer wrappers built on them (mcss_from_props, mcss_load_state). Solvers
+! class-layer wrappers built on them (mcss_from_props). Solvers
 ! that call the Abaqus-style interface link the external UMAT in src/umat.f90.
 ! Invariants, Voigt helpers and elastic conversions are in csm-tensors.
 !
@@ -47,7 +47,7 @@ module critical_soil_models
    use mod_le_types,             only: le_params_t, le_state_t
 
    ! Mohr-Coulomb strain softening (MCSS)
-   use mod_mcss_model,           only: mcss_model_t, mcss_model, mcss_from_props, mcss_load_state, mcss_save_state, &
+   use mod_mcss_model,           only: mcss_model_t, mcss_model, mcss_from_props, &
                                        mcss_initial_statev, mcss_set_params, mcss_props_names
    use mod_mcss_types,           only: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS, &
                                        MCSS_STATE_NAMES
@@ -87,7 +87,7 @@ module critical_soil_models
    public :: linear_elastic_model_t, linear_elastic_model, le_from_props, le_params_t, le_state_t
 
    ! MCSS
-   public :: mcss_model_t, mcss_model, mcss_from_props, mcss_load_state, mcss_save_state, mcss_initial_statev
+   public :: mcss_model_t, mcss_model, mcss_from_props, mcss_initial_statev
    public :: mcss_set_params, mcss_props_names
    public :: mcss_params_from_props, mcss_iparams_from_props, mcss_state_from_statev, mcss_statev_from_state
    public :: MCSS_NPROPS, MCSS_NSTATEV

@@ -45,7 +45,8 @@ module mod_implicit_return
 
    type :: implicit_ctx_t
       !! Everything the residual needs, fixed during the solve.
-      class(csm_model_t), allocatable :: model   !! Model at the start of the increment (q_n)
+      class(csm_model_t), allocatable :: model   !! Copy of the model (parameters only)
+      real(wp), allocatable :: state(:)           !! State at the start of the increment (q_n)
       real(wp) :: sig_trial(6)                    !! Elastic trial stress [kPa]
       real(wp) :: stiff_e(6,6)                    !! Elastic stiffness at q_n [kPa]
       real(wp) :: s                               !! Stress scale [kPa]
@@ -54,9 +55,10 @@ module mod_implicit_return
 
 contains
 
-   subroutine implicit_return(model, sig, deps, iparams, stiff_alg)
-      class(csm_model_t),        intent(inout)        :: model
+   subroutine implicit_return(model, sig, state, deps, iparams, stiff_alg)
+      class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)          !! Updated in place [kPa]
+      real(wp),                  intent(inout)        :: state(:)        !! State variables, updated in place
       real(wp),                  intent(in)           :: deps(6)         !! Strain increment (internal convention) [-]
       type(integrator_params_t), intent(in), optional :: iparams
       real(wp),                  intent(out), optional :: stiff_alg(6,6) !! Algorithmic tangent dsig/ddeps [kPa]
@@ -77,10 +79,10 @@ contains
       ! -----------------------------------------------------------------------
       ! Elastic predictor; an elastic step ends here
       ! -----------------------------------------------------------------------
-      ctx%stiff_e   = model%elastic_stiffness()
+      ctx%stiff_e   = model%elastic_stiffness(state)
       ctx%sig_trial = sig + matmul(ctx%stiff_e, deps)
 
-      F_trial = model%yield_fn(ctx%sig_trial)
+      F_trial = model%yield_fn(ctx%sig_trial, state)
       if (F_trial < p%ftol) then
          sig = ctx%sig_trial
          if (present(stiff_alg)) stiff_alg = ctx%stiff_e
@@ -91,13 +93,14 @@ contains
       ! Plastic corrector: solve R(x) = 0
       ! -----------------------------------------------------------------------
       allocate(ctx%model, source=model)
+      allocate(ctx%state, source=state)
       ctx%s = max(maxval(abs(ctx%sig_trial)), MIN_STRESS_SCALE)
       ctx%d = maxval(abs(ctx%stiff_e))
 
       ! Start from the first cutting-plane step (zero if its denominator is not positive)
-      n_vec       = model%flow_rule(ctx%sig_trial)
-      m_vec       = model%plastic_potential(ctx%sig_trial)
-      H           = model%hardening_modulus(ctx%sig_trial, m_vec)
+      n_vec       = model%flow_rule(ctx%sig_trial, state)
+      m_vec       = model%plastic_potential(ctx%sig_trial, state)
+      H           = model%hardening_modulus(ctx%sig_trial, state, m_vec)
       denominator = dot_product(n_vec, matmul(ctx%stiff_e, m_vec)) - H
       dlambda0    = 0.0_wp
       if (denominator > 0.0_wp) dlambda0 = F_trial / denominator
@@ -119,8 +122,8 @@ contains
       ! Accept: stress and state at the root
       ! -----------------------------------------------------------------------
       sig = ctx%s * x(1:6)
-      m_vec = model%plastic_potential(sig)
-      call model%update_hardening(plastic_multiplier(ctx, x) * m_vec)
+      m_vec = model%plastic_potential(sig, state)
+      call model%update_hardening(state, plastic_multiplier(ctx, x) * m_vec)
 
       if (present(stiff_alg)) call algorithmic_tangent(ctx, x, stiff_alg)
    end subroutine implicit_return
@@ -138,12 +141,12 @@ contains
 
    subroutine residual(x, r, ctx)
       !! fortnum multiroot_fn_t. ctx is read-only, so the hardening update acts on a
-      !! copy of the start-of-increment model.
+      !! copy of the start-of-increment state.
       real(wp), intent(in)           :: x(:)
       real(wp), intent(out)          :: r(:)
       class(*), intent(in), optional :: ctx
 
-      class(csm_model_t), allocatable :: trial
+      real(wp), allocatable :: q(:)
       real(wp) :: sig(6), m_vec(6), dlambda
 
       if (.not. present(ctx)) error stop "implicit_return: residual called without context"
@@ -151,11 +154,11 @@ contains
       type is (implicit_ctx_t)
          sig     = ctx%s * x(1:6)
          dlambda = plastic_multiplier(ctx, x)
-         allocate(trial, source=ctx%model)
-         m_vec = trial%plastic_potential(sig)            ! at q_n
-         call trial%update_hardening(dlambda * m_vec)    ! q_n -> q
+         allocate(q, source=ctx%state)
+         m_vec = ctx%model%plastic_potential(sig, q)            ! at q_n
+         call ctx%model%update_hardening(q, dlambda * m_vec)    ! q_n -> q
          r(1:6) = (sig - ctx%sig_trial + dlambda * matmul(ctx%stiff_e, m_vec)) / ctx%s
-         r(7)   = trial%yield_fn(sig) / ctx%s
+         r(7)   = ctx%model%yield_fn(sig, q) / ctx%s
       class default
          error stop "implicit_return: residual context has the wrong type"
       end select

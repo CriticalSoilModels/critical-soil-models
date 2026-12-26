@@ -41,7 +41,7 @@ module mod_mcss_types
    )
 
    ! ---------------------------------------------------------------------------
-   ! Names of the state variables, in STATEV / snapshot order (STATEV layout in
+   ! Names of the state variables, in state / STATEV order (STATEV layout in
    ! mod_mcss_model). Shear plastic strains are engineering shear (gamma = 2 eps).
    ! Units: c [kPa], phi and psi [rad], strains [-].
    ! ---------------------------------------------------------------------------

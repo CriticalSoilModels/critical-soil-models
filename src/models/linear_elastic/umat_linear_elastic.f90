@@ -46,6 +46,7 @@ subroutine umat_linear(STRESS, STATEV, DDSDDE,          &
 
    ! --- Local ---
    type(linear_elastic_model_t) :: model
+   real(wp) :: no_state(0)   ! linear elastic has no state variables
    type(integrator_params_t)    :: iparams
    integer  :: ptype
    real(wp) :: sig6(6), dstran6(6), D6(6,6)
@@ -64,14 +65,14 @@ subroutine umat_linear(STRESS, STATEV, DDSDDE,          &
 
    ! 5. Integrate (F = -1 always → exits after elastic predictor)
    iparams = integrator_params_t(ftol=0.0_wp, stol=1.0e-4_wp, dt_min=1.0e-9_wp)
-   call integrate_stress(model, sig6, dstran6, method=integrator_name(CMNAME), &
+   call integrate_stress(model, sig6, no_state, dstran6, method=integrator_name(CMNAME), &
                          iparams=iparams)
 
    ! 6. Deflate back to the solver's NTENS components
    STRESS(1:NTENS) = deflate(sig6, ptype)
 
    ! 7. Tangent stiffness
-   D6 = model%elastic_stiffness()
+   D6 = model%elastic_stiffness(no_state)
    DDSDDE(1:NTENS, 1:NTENS) = deflate_stiffness(D6, ptype)
 
 end subroutine umat_linear

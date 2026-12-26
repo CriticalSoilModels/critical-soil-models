@@ -8,15 +8,15 @@ contains
 ! UMAT wrapper for the MCSS model under the new architecture.
 !
 ! Responsibilities of this wrapper — and ONLY this wrapper:
-!   1. Unpack PROPS/STATEV into typed model fields
+!   1. Unpack PROPS into typed model fields. STATEV is the model's state array: the
+!      integrator updates it in place
 !   2. Determine problem dimensionality from NDI/NSHR (plane stress is not
 !      supported; problem_type stops on it)
 !   3. Inflate solver vectors (NTENS) to internal 6-component form
 !      (no reordering: solver arrays are in Abaqus order = internal order)
 !   4. Call the integrator
 !   5. Deflate back to solver NTENS components
-!   6. Pack model state back into STATEV
-!   7. Compute DDSDDE
+!   6. Compute DDSDDE
 !
 ! Everything below this layer uses named fields and 6-component internal vectors.
 ! =============================================================================
@@ -34,8 +34,8 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
                                      NOEL, NPT, LAYER, KSPT, KSTEP, KINC)
 
    use mod_csm_kinds,          only: wp
-   use mod_mcss_model,        only: mcss_model_t, mcss_from_props, &
-                                    mcss_load_state, mcss_save_state
+   use mod_mcss_model,        only: mcss_model_t, mcss_from_props
+   use mod_mcss_functions,    only: MCSS_NSTATEV
    use mod_integrate_stress,  only: integrate_stress, integrator_params_t
    use mod_cmname_parser,     only: integrator_name
    use mod_voigt_conventions, only: problem_type, inflate, deflate, deflate_stiffness
@@ -61,14 +61,13 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    real(wp) :: D6(6,6)
 
    ! -----------------------------------------------------------------------
-   ! 1. Build model from PROPS + STATEV
+   ! 1. Build model from PROPS (STATEV is passed to the integrator as it is)
    ! -----------------------------------------------------------------------
    model           = mcss_from_props(PROPS)
    iparams%ftol    = model%yield_tol
    iparams%stol    = 1.0e-4_wp
    iparams%dt_min  = model%dt_min
    if (model%max_substeps > 0) iparams%max_substeps = model%max_substeps
-   call mcss_load_state(model, STATEV)
 
    ! -----------------------------------------------------------------------
    ! 2. Determine problem dimensionality
@@ -87,7 +86,7 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    ! -----------------------------------------------------------------------
    ! 4. Integrate — integrator and model work entirely in 6-component space
    ! -----------------------------------------------------------------------
-   call integrate_stress(model, sig6, dstran6,              &
+   call integrate_stress(model, sig6, STATEV(1:MCSS_NSTATEV), dstran6, &
                          method=integrator_name(CMNAME),   &
                          iparams=iparams)
 
@@ -97,14 +96,9 @@ subroutine umat_mcss(STRESS, STATEV, DDSDDE,       &
    STRESS(1:NTENS) = deflate(sig6, ptype)
 
    ! -----------------------------------------------------------------------
-   ! 6. Pack updated state
+   ! 6. Tangent stiffness: compute in 6-component space, deflate to NTENS x NTENS
    ! -----------------------------------------------------------------------
-   call mcss_save_state(model, STATEV)
-
-   ! -----------------------------------------------------------------------
-   ! 7. Tangent stiffness: compute in 6-component space, deflate to NTENS x NTENS
-   ! -----------------------------------------------------------------------
-   D6 = model%elastic_stiffness()
+   D6 = model%elastic_stiffness(STATEV(1:MCSS_NSTATEV))
    DDSDDE(1:NTENS, 1:NTENS) = deflate_stiffness(D6, ptype)
 
 end subroutine umat_mcss

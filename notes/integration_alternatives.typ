@@ -80,7 +80,7 @@ correction after every accepted substep (line 118, @sec-drift).
   The consistent correction moves the state, so it is part of the scheme, not a post-process.
 - *Stability*: explicit; robust to any increment size because the substep shrinks, at a cost that grows
   without bound as $chi -> 0^+$ (stiff limit) or near a switch.
-- *Cost*: per attempt, 2 evaluations of $(bold(n), bold(m), H)$, 2 `snapshot`/`restore` pairs, 1–3 yield
+- *Cost*: per attempt, 2 evaluations of $(bold(n), bold(m), H)$, up to 2 copies of the state array and back, 1–3 yield
   evaluations; plus Pegasus for the split. First derivatives only.
 - *Tangent*: no closed form. $Delta bold(sigma)(Delta bold(epsilon))$ is a composition of a data-dependent number of substeps,
   rejections, $max(0, dot)$ clamps and drift iterations, so it is only piecewise differentiable.
@@ -96,8 +96,7 @@ correction after every accepted substep (line 118, @sec-drift).
 - *Corners*: Abbo–Sloan rounding makes $bold(n)$ continuous; the rounding region ($theta_T = 29.5 degree$ to $30 degree$) has
   high curvature, so substeps shrink there (the tangent tests in the rounded triaxial corner confirm $O(h)$
   agreement, @sec-tangent).
-- *GPU*: pure-able, but the substep count is data dependent (divergence across Gauss points), and
-  `snapshot` returns an allocatable (#code("csm_model.f90:95")); a flat version copies a plain `state_t`.
+- *GPU*: pure-able, but the substep count is data dependent (divergence across Gauss points).
 
 === Embedded Runge–Kutta substepping (RK23, RK45) <sec-ia-rk>
 

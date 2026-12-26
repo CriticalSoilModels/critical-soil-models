@@ -32,9 +32,10 @@ module mod_euler_substep
 
 contains
 
-   subroutine euler_substep(model, sig, deps, iparams)
-      class(csm_model_t),      intent(inout) :: model
+   subroutine euler_substep(model, sig, state, deps, iparams)
+      class(csm_model_t),      intent(in)    :: model
       real(wp),                intent(inout) :: sig(6)    ! updated in place
+      real(wp),                intent(inout) :: state(:)  ! state variables, updated in place
       real(wp),                intent(in)    :: deps(6)   ! strain increment (internal convention)
       type(integrator_params_t), intent(in), optional :: iparams
 
@@ -45,7 +46,7 @@ contains
       real(wp) :: t_sub, dt_sub, err_rel, growth
       real(wp) :: sig_t(6), deps_ep(6)
       real(wp) :: dsig_1(6), dsig_2(6), deps_p1(6), deps_p2(6)
-      real(wp), allocatable :: saved(:)
+      real(wp) :: saved(size(state))   ! state before a trial step
       logical  :: step_failed
       integer  :: n_attempts
 
@@ -58,13 +59,13 @@ contains
       ! -----------------------------------------------------------------------
       ! 1. Elastic predictor
       ! -----------------------------------------------------------------------
-      stiff_e = model%elastic_stiffness()
+      stiff_e = model%elastic_stiffness(state)
       sig_tr  = sig + matmul(stiff_e, deps)
 
       ! -----------------------------------------------------------------------
       ! 2. Check yield — purely elastic step
       ! -----------------------------------------------------------------------
-      F = model%yield_fn(sig_tr)
+      F = model%yield_fn(sig_tr, state)
       if (F < p%ftol) then
          sig = sig_tr
          return
@@ -73,7 +74,7 @@ contains
       ! -----------------------------------------------------------------------
       ! 3. Find elastic/plastic split alpha_ep in [0,1]
       ! -----------------------------------------------------------------------
-      call find_yield_intersection(model, sig, deps, stiff_e, p, alpha_ep)
+      call find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep)
 
       sig     = sig + alpha_ep * matmul(stiff_e, deps)
       deps_ep = (1.0_wp - alpha_ep) * deps
@@ -97,12 +98,12 @@ contains
 
          sig_t = sig
 
-         call euler_step(model, sig_t, deps_ep*dt_sub, stiff_e, dsig_1, deps_p1)
+         call euler_step(model, sig_t, state, deps_ep*dt_sub, stiff_e, dsig_1, deps_p1)
 
-         call model%snapshot(saved)
-         call model%update_hardening(deps_p1)
-         call euler_step(model, sig_t + dsig_1, deps_ep*dt_sub, stiff_e, dsig_2, deps_p2)
-         call model%restore(saved)
+         saved = state
+         call model%update_hardening(state, deps_p1)
+         call euler_step(model, sig_t + dsig_1, state, deps_ep*dt_sub, stiff_e, dsig_2, deps_p2)
+         state = saved
 
          err_rel = 0.5_wp * norm2(dsig_1 - dsig_2) &
                    / max(norm2(sig_t + 0.5_wp*(dsig_1 + dsig_2)), ERR_FLOOR)
@@ -113,10 +114,10 @@ contains
             step_failed = .true.
          else
             sig = sig_t + 0.5_wp * (dsig_1 + dsig_2)
-            call model%update_hardening(0.5_wp * (deps_p1 + deps_p2))
+            call model%update_hardening(state, 0.5_wp * (deps_p1 + deps_p2))
 
-            F = model%yield_fn(sig)
-            if (abs(F) > p%ftol) call correct_drift(model, sig, stiff_e, p)
+            F = model%yield_fn(sig, state)
+            if (abs(F) > p%ftol) call correct_drift(model, sig, state, stiff_e, p)
 
             t_sub = t_sub + dt_sub
 
@@ -137,17 +138,17 @@ contains
    ! ---------------------------------------------------------------------------
    ! Single explicit Euler stress increment
    ! ---------------------------------------------------------------------------
-   subroutine euler_step(model, sig, deps_sub, stiff_e, dsig, deps_p)
+   subroutine euler_step(model, sig, state, deps_sub, stiff_e, dsig, deps_p)
       class(csm_model_t), intent(in)  :: model
-      real(wp),           intent(in)  :: sig(6), deps_sub(6), stiff_e(6,6)
+      real(wp),           intent(in)  :: sig(6), state(:), deps_sub(6), stiff_e(6,6)
       real(wp),           intent(out) :: dsig(6), deps_p(6)
 
       real(wp) :: dF_by_dsig(6), dg_plas_by_dsig(6), dlambda
       real(wp) :: stiff_e_dG(6), dF_stiff_e(6)
       real(wp) :: H, n_De_m, denominator
 
-      dF_by_dsig      = model%flow_rule(sig)
-      dg_plas_by_dsig = model%plastic_potential(sig)
+      dF_by_dsig      = model%flow_rule(sig, state)
+      dg_plas_by_dsig = model%plastic_potential(sig, state)
 
       ! Hardening modulus from consistency condition:
       !   dlambda = (n·De·dε) / (n·De·m - H)
@@ -156,7 +157,7 @@ contains
       ! means elastic unloading. With softening steeper than the elastic response
       ! (n·De·m - H < 0) a loading increment gives dlambda < 0, the stress-drop
       ! branch of the snap-back, and the state still softens.
-      H = model%hardening_modulus(sig, dg_plas_by_dsig)
+      H = model%hardening_modulus(sig, state, dg_plas_by_dsig)
 
       stiff_e_dG  = matmul(stiff_e, dg_plas_by_dsig)
       dF_stiff_e  = matmul(dF_by_dsig, stiff_e)
@@ -177,9 +178,9 @@ contains
    ! elastic step is elastic and the rest plastic. Caller guarantees the trial
    ! stress sig + dsig_e is outside the surface.
    ! ---------------------------------------------------------------------------
-   subroutine find_yield_intersection(model, sig, deps, stiff_e, p, alpha_ep)
+   subroutine find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep)
       class(csm_model_t),        intent(in)  :: model
-      real(wp),                  intent(in)  :: sig(6), deps(6), stiff_e(6,6)
+      real(wp),                  intent(in)  :: sig(6), state(:), deps(6), stiff_e(6,6)
       type(integrator_params_t), intent(in)  :: p
       real(wp),                  intent(out) :: alpha_ep
 
@@ -187,18 +188,18 @@ contains
       real(wp) :: F0, F1, cos_angle
 
       dsig_e = matmul(stiff_e, deps)
-      F0     = model%yield_fn(sig)
-      F1     = model%yield_fn(sig + dsig_e)
+      F0     = model%yield_fn(sig, state)
+      F1     = model%yield_fn(sig + dsig_e, state)
 
       ! Start inside the surface: the crossing is bracketed by [0, 1]
       if (F0 < -p%ftol) then
-         alpha_ep = pegasus(model, sig, dsig_e, 0.0_wp, F0, 1.0_wp, F1, p)
+         alpha_ep = pegasus(model, sig, state, dsig_e, 0.0_wp, F0, 1.0_wp, F1, p)
          return
       end if
 
       ! Start on the surface. Loading (step points outward or tangentially):
       ! the whole step is plastic.
-      n_vec     = model%flow_rule(sig)
+      n_vec     = model%flow_rule(sig, state)
       cos_angle = dot_product(n_vec, dsig_e) / max(norm2(n_vec) * norm2(dsig_e), ERR_FLOOR)
       if (cos_angle >= -LOAD_TOL) then
          alpha_ep = 0.0_wp
@@ -207,16 +208,16 @@ contains
 
       ! Elastic unloading followed by reloading within the same step: find the
       ! point where the path re-crosses the surface.
-      alpha_ep = find_reentry(model, sig, dsig_e, p)
+      alpha_ep = find_reentry(model, sig, state, dsig_e, p)
    end subroutine find_yield_intersection
 
-   function find_reentry(model, sig, dsig_e, p) result(alpha_ep)
+   function find_reentry(model, sig, state, dsig_e, p) result(alpha_ep)
       !! Path starts on the surface, dips inside, and ends outside. Scan for the
       !! first outside point and the last inside point before it, then Pegasus on
       !! that bracket. If no inside point is resolved after MAX_SCAN_REFINE
       !! refinements the excursion is below resolution: treat the step as plastic.
       class(csm_model_t),        intent(in) :: model
-      real(wp),                  intent(in) :: sig(6), dsig_e(6)
+      real(wp),                  intent(in) :: sig(6), state(:), dsig_e(6)
       type(integrator_params_t), intent(in) :: p
       real(wp) :: alpha_ep
 
@@ -229,17 +230,17 @@ contains
       do refine = 1, MAX_SCAN_REFINE
          da     = (a_hi - a_lo) / real(N_SCAN, wp)
          a_prev = a_lo
-         F_prev = model%yield_fn(sig + a_lo * dsig_e)
+         F_prev = model%yield_fn(sig + a_lo * dsig_e, state)
          do k = 1, N_SCAN
             a  = a_lo + real(k, wp) * da
-            Fa = model%yield_fn(sig + a * dsig_e)
+            Fa = model%yield_fn(sig + a * dsig_e, state)
             if (Fa > p%ftol) exit
             a_prev = a
             F_prev = Fa
          end do
 
          if (F_prev < -p%ftol) then
-            alpha_ep = pegasus(model, sig, dsig_e, a_prev, F_prev, a, Fa, p)
+            alpha_ep = pegasus(model, sig, state, dsig_e, a_prev, F_prev, a, Fa, p)
             return
          end if
 
@@ -251,10 +252,10 @@ contains
       alpha_ep = 0.0_wp
    end function find_reentry
 
-   function pegasus(model, sig, dsig_e, a0_in, F0_in, a1_in, F1_in, p) result(alpha)
+   function pegasus(model, sig, state, dsig_e, a0_in, F0_in, a1_in, F1_in, p) result(alpha)
       !! Pegasus root of F(sig + alpha*dsig_e) = 0 on a bracket with F0 < 0 < F1.
       class(csm_model_t),        intent(in) :: model
-      real(wp),                  intent(in) :: sig(6), dsig_e(6)
+      real(wp),                  intent(in) :: sig(6), state(:), dsig_e(6)
       real(wp),                  intent(in) :: a0_in, F0_in, a1_in, F1_in
       type(integrator_params_t), intent(in) :: p
       real(wp) :: alpha
@@ -267,7 +268,7 @@ contains
 
       do iter = 1, p%max_intersection_iters
          alpha = a1 - F1 * (a1 - a0) / (F1 - F0)
-         F_new = model%yield_fn(sig + alpha * dsig_e)
+         F_new = model%yield_fn(sig + alpha * dsig_e, state)
          if (abs(F_new) < p%ftol) return
          if (F_new * F1 < 0.0_wp) then
             a0 = a1;  F0 = F1
@@ -289,25 +290,26 @@ contains
    ! not grow. Otherwise normal correction, stress only:
    !    sig -= F n / (n·n)
    ! ---------------------------------------------------------------------------
-   subroutine correct_drift(model, sig, stiff_e, p)
-      class(csm_model_t),        intent(inout) :: model
+   subroutine correct_drift(model, sig, state, stiff_e, p)
+      class(csm_model_t),        intent(in)    :: model
       real(wp),                  intent(inout) :: sig(6)
+      real(wp),                  intent(inout) :: state(:)
       real(wp),                  intent(in)    :: stiff_e(6,6)
       type(integrator_params_t), intent(in)    :: p
 
       real(wp) :: F0, F_c, n_vec(6), m_vec(6), De_m(6), sig_c(6)
       real(wp) :: H, denominator, dlambda
-      real(wp), allocatable :: saved(:)
+      real(wp) :: saved(size(state))   ! state before a trial step
       logical  :: use_consistent
       integer  :: iter
 
       do iter = 1, p%max_drift_iters
-         F0 = model%yield_fn(sig)
+         F0 = model%yield_fn(sig, state)
          if (abs(F0) < p%ftol) return
 
-         n_vec       = model%flow_rule(sig)
-         m_vec       = model%plastic_potential(sig)
-         H           = model%hardening_modulus(sig, m_vec)
+         n_vec       = model%flow_rule(sig, state)
+         m_vec       = model%plastic_potential(sig, state)
+         H           = model%hardening_modulus(sig, state, m_vec)
          De_m        = matmul(stiff_e, m_vec)
          denominator = dot_product(n_vec, De_m) - H
 
@@ -315,12 +317,12 @@ contains
          if (denominator > 0.0_wp) then
             dlambda = F0 / denominator
             if (dlambda >= 0.0_wp) then
-               call model%snapshot(saved)
+               saved = state
                sig_c = sig - dlambda * De_m
-               call model%update_hardening(dlambda * m_vec)
-               F_c = model%yield_fn(sig_c)
+               call model%update_hardening(state, dlambda * m_vec)
+               F_c = model%yield_fn(sig_c, state)
                use_consistent = abs(F_c) <= abs(F0)
-               if (.not. use_consistent) call model%restore(saved)
+               if (.not. use_consistent) state = saved
             end if
          end if
 
@@ -331,7 +333,7 @@ contains
          end if
       end do
 
-      if (abs(model%yield_fn(sig)) >= p%ftol) then
+      if (abs(model%yield_fn(sig, state)) >= p%ftol) then
          error stop "correct_drift: did not return to the yield surface within max_drift_iters"
       end if
    end subroutine correct_drift

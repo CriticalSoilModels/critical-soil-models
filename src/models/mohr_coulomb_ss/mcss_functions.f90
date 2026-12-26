@@ -336,7 +336,7 @@ contains
    end function mcss_as_params_from_props
 
    pure function mcss_state_from_statev(statev) result(state)
-      !! State from STATEV (also the snapshot layout).
+      !! State from STATEV (also the layout of the state argument).
       real(wp), intent(in) :: statev(:)
       type(mcss_state_t) :: state
 

@@ -56,7 +56,7 @@ Use `fpm clean` (not `fpm clean --all`) to avoid re-downloading it.
 
 See `ARCHITECTURE.md` for full design notes. Summary:
 
-- `src/core/csm_model.f90` — abstract base type `csm_model_t` with nine deferred procedures (including `state_names`, labels for `snapshot`) and the concrete `elastoplastic_tangent`
+- `src/core/csm_model.f90` — abstract base type `csm_model_t` with nine deferred procedures (including `n_state`, `initial_state` and `state_names`; the model holds parameters only, and the state is an argument) and the concrete `elastoplastic_tangent`
 - `src/core/csm_tangent.f90` — pure `continuum_tangent` on plain arrays
 - `src/integrators/` — generic stress integrators (Euler substepping, cutting-plane return)
 - `../csm-tensors` (fpm dependency) — invariants and their derivatives, Voigt helpers and conventions, elastic conversions, and the `wp` kind (`mod_csm_kinds`); moved out of `src/` on 2026-09-30
@@ -111,8 +111,8 @@ Each model provides (MCSS is the reference, `src/models/mohr_coulomb_ss/`):
 - a one-step constructor from labelled inputs, `<model>_model(...)`, built on pure
   `<model>_params(...)`, `<model>_initial_state(params)` and `<model>_check_params(params)`;
 - PROPS/STATEV conversions as pure functions in `*_functions.f90` (the only place the index layout
-  appears), with class-layer wrappers (`*_from_props`, `*_load_state`, `*_save_state`);
-- names: `state_names` (deferred, labels `snapshot`) and `<model>_props_names()`.
+  appears), with a class-layer wrapper for PROPS (`*_from_props`). STATEV is the `state` argument itself;
+- names: `state_names` (deferred, labels the state array) and `<model>_props_names()`.
 Every user-facing helper has a pure form on plain data and a class-layer wrapper, so the GPU path
 never needs the class layer.
 
@@ -370,8 +370,8 @@ end function
 ```fortran
 associate(p => state%mean_stress, &
           q => state%dev_stress,  &
-          c => model%state%c,     &
-          phi => model%state%phi)
+          c => state%c,           &
+          phi => state%phi)
    F = q - phi * p - c
 end associate
 ```

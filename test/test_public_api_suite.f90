@@ -2,8 +2,8 @@
 ! A name missing from the public API fails to compile here.
 
 module mod_test_public_api_suite
-   use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, mcss_load_state, &
-                                   mcss_save_state, mcss_initial_statev, linear_elastic_model_t, le_from_props, &
+   use critical_soil_models, only: wp, mcss_model_t, mcss_from_props, &
+                                   mcss_initial_statev, linear_elastic_model_t, le_from_props, &
                                    integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                    integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
                                    INTEGRATION_IMPLICIT, implicit_return, &
@@ -53,8 +53,8 @@ contains
    end subroutine collect_public_api_suite
 
    subroutine shear_mcss(error, method)
-      !! Simple shear past yield from p = -100 kPa, then round-trip the state
-      !! through STATEV.
+      !! Simple shear past yield from p = -100 kPa, with the state in a
+      !! STATEV array.
       type(error_type), allocatable, intent(out) :: error
       character(len=*),              intent(in)  :: method
 
@@ -66,25 +66,22 @@ contains
       model  = mcss_from_props(MCSS_PROPS)
       statev = 0.0_wp
       statev(1:3) = [MCSS_PROPS(3), MCSS_PROPS(5) * DEG_TO_RAD, MCSS_PROPS(7) * DEG_TO_RAD]
-      call mcss_load_state(model, statev)
 
       iparams = integrator_params_t(ftol=model%yield_tol)
       sig     = [-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]
       do k = 1, 200
-         call integrate_stress(model, sig, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
+         call integrate_stress(model, sig, statev, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
                                method, iparams)
       end do
 
       call check(error, all(ieee_is_finite(sig)), .true., more=method//": non-finite stress")
       if (allocated(error)) return
-      call check(error, model%state%eps_p_eq > 0.0_wp, .true., more=method//": never yielded")
+      call check(error, statev(10) > 0.0_wp, .true., more=method//": never yielded")
       if (allocated(error)) return
-      call check(error, abs(model%yield_fn(sig)) < F_ON_SURF, .true., more=method//": not on the surface")
+      call check(error, abs(model%yield_fn(sig, statev)) < F_ON_SURF, .true., more=method//": not on the surface")
       if (allocated(error)) return
 
-      call mcss_save_state(model, statev)
-      call check(error, statev(10) == model%state%eps_p_eq .and. statev(1) == model%state%c, .true., &
-                 more=method//": STATEV round trip")
+      call check(error, statev(1) < MCSS_PROPS(3), .true., more=method//": did not soften")
    end subroutine shear_mcss
 
    subroutine test_mcss_euler(error)
@@ -107,13 +104,13 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(linear_elastic_model_t) :: model
-      real(wp) :: sig(6), stiff_alg(6,6)
+      real(wp) :: sig(6), no_state(0), stiff_alg(6,6)
 
       model = le_from_props([10000.0_wp, 0.25_wp])
       sig   = 0.0_wp
-      call implicit_return(model, sig, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
+      call implicit_return(model, sig, no_state, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
                            DEFAULT_INTEGRATOR_PARAMS, stiff_alg)
-      call check(error, abs(sig(4) - 1.0_wp) < 1.0e-10_wp .and. all(stiff_alg == model%elastic_stiffness()), &
+      call check(error, abs(sig(4) - 1.0_wp) < 1.0e-10_wp .and. all(stiff_alg == model%elastic_stiffness(no_state)), &
                  .true., more="implicit_return: elastic step")
    end subroutine test_implicit_tangent
 
@@ -122,11 +119,11 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(linear_elastic_model_t) :: model
-      real(wp) :: sig(6)
+      real(wp) :: sig(6), no_state(0)
 
       model = le_from_props([10000.0_wp, 0.25_wp])
       sig   = 0.0_wp
-      call integrate_stress(model, sig, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
+      call integrate_stress(model, sig, no_state, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
                             INTEGRATION_EULER, DEFAULT_INTEGRATOR_PARAMS)
       call check(error, abs(sig(4) - 1.0_wp) < 1.0e-10_wp, .true., more="linear elastic: sig_12 /= G*gamma")
    end subroutine test_linear_elastic
@@ -176,30 +173,29 @@ contains
       model  = mcss_from_props(MCSS_PROPS)
       statev = 0.0_wp
       statev(1:3) = [MCSS_PROPS(3), MCSS_PROPS(5) * DEG_TO_RAD, MCSS_PROPS(7) * DEG_TO_RAD]
-      call mcss_load_state(model, statev)
 
       iparams = integrator_params_t(ftol=model%yield_tol)
       sig     = [-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]
       do k = 1, 200
-         call integrate_stress(model, sig, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
+         call integrate_stress(model, sig, statev, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
                                INTEGRATION_EULER, iparams)
       end do
 
-      call model%elastoplastic_tangent(sig, iparams%ftol, stiff_ep)
-      call check(error, any(stiff_ep /= model%elastic_stiffness()), .true., &
+      call model%elastoplastic_tangent(sig, statev, iparams%ftol, stiff_ep)
+      call check(error, any(stiff_ep /= model%elastic_stiffness(statev)), .true., &
                  more="tangent after yield is still D_e")
       if (allocated(error)) return
 
-      m_vec = model%plastic_potential(sig)
-      call continuum_tangent(model%elastic_stiffness(), model%flow_rule(sig), m_vec, &
-                             model%hardening_modulus(sig, m_vec), stiff_pure, is_singular)
+      m_vec = model%plastic_potential(sig, statev)
+      call continuum_tangent(model%elastic_stiffness(statev), model%flow_rule(sig, statev), m_vec, &
+                             model%hardening_modulus(sig, statev, m_vec), stiff_pure, is_singular)
       call check(error, .not. is_singular .and. all(stiff_pure == stiff_ep), .true., &
                  more="continuum_tangent /= elastoplastic_tangent")
    end subroutine test_tangent
 
    subroutine test_mcss_initial_statev(error)
       !! Peak values from the PROPS entries (angles in degrees) give the same STATEV as
-      !! building it by hand, and the loaded model is at peak and inside the surface at p0.
+      !! building it by hand, and at peak strength p0 is inside the surface.
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
@@ -213,13 +209,12 @@ contains
       if (allocated(error)) return
 
       model = mcss_from_props(MCSS_PROPS)
-      call mcss_load_state(model, statev)
-      call check(error, model%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]) < 0.0_wp, &
+      call check(error, model%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp], statev) < 0.0_wp, &
                  .true., more="isotropic state not inside the peak surface")
    end subroutine test_mcss_initial_statev
 
    subroutine test_state_names(error)
-      !! Through class(csm_model_t): one name per snapshot entry. MCSS names are the
+      !! Through class(csm_model_t): one name per state variable, n_state of them. MCSS names are the
       !! STATEV layout; linear elastic has none.
       type(error_type), allocatable, intent(out) :: error
 
@@ -229,18 +224,24 @@ contains
 
       allocate(model, source=mcss_from_props(MCSS_PROPS))
       names = model%state_names()
-      call model%snapshot(values)
-      call check(error, size(names), size(values), more="MCSS: names and snapshot differ in size")
+      allocate(values(model%n_state()))
+      call model%initial_state(values)
+      call check(error, size(names), size(values), more="MCSS: names and n_state differ")
       if (allocated(error)) return
       call check(error, all(names == MCSS_STATE_NAMES) .and. names(2) == "phi" .and. &
                  names(7) == "gamma_p_12" .and. names(10) == "eps_p_eq", .true., &
                  more="MCSS: unexpected state names")
       if (allocated(error)) return
 
-      deallocate(model)
+      call check(error, all(values == mcss_initial_statev(MCSS_PROPS(3), MCSS_PROPS(5), MCSS_PROPS(7))), .true., &
+                 more="MCSS: initial_state /= mcss_initial_statev")
+      if (allocated(error)) return
+
+      deallocate(model, values)
       allocate(model, source=le_from_props([10000.0_wp, 0.25_wp]))
       names = model%state_names()
-      call model%snapshot(values)
+      allocate(values(model%n_state()))
+      call model%initial_state(values)
       call check(error, size(names) == 0 .and. size(values) == 0, .true., &
                  more="linear elastic: expected no state names")
    end subroutine test_state_names
@@ -298,7 +299,7 @@ contains
       type(mcss_params_t)       :: params
       type(mcss_state_t)        :: state
       type(integrator_params_t) :: iparams
-      real(wp) :: props(MCSS_NPROPS), statev(MCSS_NSTATEV), statev_model(MCSS_NSTATEV)
+      real(wp) :: props(MCSS_NPROPS), statev(MCSS_NSTATEV)
 
       props  = mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
                                phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
@@ -313,8 +314,6 @@ contains
 
       ! Class layer
       model = mcss_from_props(props)
-      call mcss_load_state(model, statev)
-      call mcss_save_state(model, statev_model)
 
       call check(error, params%G == model%params%G .and. params%phi_res == model%params%phi_res .and. &
                  params%factor == model%params%factor .and. &
@@ -325,14 +324,14 @@ contains
                  iparams%dt_min == model%dt_min, .true., &
                  more="mcss_iparams_from_props /= mcss_from_props integrator settings")
       if (allocated(error)) return
-      call check(error, all(mcss_statev_from_state(state) == statev) .and. all(statev_model == statev) &
-                 .and. state%eps_p_eq == model%state%eps_p_eq, .true., &
-                 more="STATEV round trip differs between layers")
+      call check(error, all(mcss_statev_from_state(state) == statev) &
+                 .and. state%eps_p_eq == statev(10), .true., &
+                 more="STATEV round trip through mcss_state_t")
    end subroutine test_mcss_functional
 
    subroutine test_mcss_one_step(error)
-      !! mcss_model(...) gives the same model as set_params -> from_props -> initial_statev
-      !! -> load_state, and the pure mcss_params / mcss_initial_state the same params and state.
+      !! mcss_model(...) gives the same model as set_params -> from_props and its
+      !! initial_state the same as mcss_initial_statev; the pure mcss_params / mcss_initial_state give the same params and state.
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t)        :: one, four
@@ -346,9 +345,8 @@ contains
       four = mcss_from_props(mcss_set_params(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
                                              phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, &
                                              psi_res=0.0_wp, factor=100.0_wp, as_params=asp))
-      call mcss_load_state(four, mcss_initial_statev(c_peak=10.0_wp, phi_peak=30.0_wp, psi_peak=10.0_wp))
-      call mcss_save_state(one, statev_one)
-      call mcss_save_state(four, statev_four)
+      statev_four = mcss_initial_statev(c_peak=10.0_wp, phi_peak=30.0_wp, psi_peak=10.0_wp)
+      call one%initial_state(statev_one)
 
       call check(error, all(statev_one == statev_four), .true., more="one-step state /= four-step state")
       if (allocated(error)) return
@@ -362,7 +360,7 @@ contains
       call check(error, all(mcss_statev_from_state(mcss_initial_state(one%params)) == statev_one), .true., &
                  more="mcss_initial_state /= state of mcss_model")
       if (allocated(error)) return
-      call check(error, one%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp]) < 0.0_wp, &
+      call check(error, one%yield_fn([-100.0_wp, -100.0_wp, -100.0_wp, 0.0_wp, 0.0_wp, 0.0_wp], statev_one) < 0.0_wp, &
                  .true., more="one-step model: isotropic p = -100 kPa not inside the surface")
    end subroutine test_mcss_one_step
 
@@ -390,10 +388,11 @@ contains
    subroutine test_le_one_step(error)
       type(error_type), allocatable, intent(out) :: error
       type(linear_elastic_model_t) :: one, props_model
+      real(wp) :: no_state(0)
 
       one         = linear_elastic_model(G=10000.0_wp, nu=0.25_wp)
       props_model = le_from_props([10000.0_wp, 0.25_wp])
-      call check(error, all(one%elastic_stiffness() == props_model%elastic_stiffness()), .true., &
+      call check(error, all(one%elastic_stiffness(no_state) == props_model%elastic_stiffness(no_state)), .true., &
                  more="linear_elastic_model /= le_from_props")
    end subroutine test_le_one_step
 

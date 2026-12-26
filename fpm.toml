@@ -19,7 +19,9 @@ stdlib = { git = "https://github.com/fortran-lang/stdlib", branch = "stdlib-fpm"
 csm-tensors = { path = "../csm-tensors" }
 # Nonlinear solve and tangent products for the implicit return (src/integrators/implicit_return.f90).
 # Pinned: pre-1.0, single maintainer, API still moving (review: ~/Documents/lazy_fortran_review.md)
-fortnum = { git = "https://github.com/lazy-fortran/fortnum.git", rev = "5107082fae3229e700be4af10d4699bd09c93ffd" }
+# Our fork: upstream e278cf1 without its `openmp = "*"`, which LFortran cannot build yet (lfortran issue 18847).
+# To update: in ../fortnum, merge upstream/main into main, push, then change rev here.
+fortnum = { git = "https://github.com/CriticalSoilModels/fortnum.git", rev = "4bc40bc30ebc0332aeab6be5e61e653e62e8009b" }
 # fortplot = { git = "https://github.com/krystophny/fortplot" }
 
 # LFortran does not reallocate allocatable arrays on assignment by default

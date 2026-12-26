@@ -18,12 +18,13 @@ module mod_fd_checks
 
 contains
 
-   function fd_flow_rule(model, sig, h) result(dF_by_dsig)
+   function fd_flow_rule(model, sig, state, h) result(dF_by_dsig)
       !! Central difference of yield_fn w.r.t. each Voigt stress component.
       !! Perturbing a shear slot perturbs both σ_ij and σ_ji, so shear entries
       !! carry the factor 2 of the Voigt stress-derivative convention.
       class(csm_model_t), intent(in) :: model
       real(wp),           intent(in) :: sig(6)
+      real(wp),           intent(in) :: state(:)
       real(wp),           intent(in) :: h        !! Stress step [stress units]
       real(wp) :: dF_by_dsig(6)
 
@@ -35,11 +36,11 @@ contains
          sig_minus    = sig
          sig_plus(i)  = sig(i) + h
          sig_minus(i) = sig(i) - h
-         dF_by_dsig(i) = (model%yield_fn(sig_plus) - model%yield_fn(sig_minus)) / (2.0_wp * h)
+         dF_by_dsig(i) = (model%yield_fn(sig_plus, state) - model%yield_fn(sig_minus, state)) / (2.0_wp * h)
       end do
    end function fd_flow_rule
 
-   function fd_hardening_modulus(model, sig, dg_by_dsig, h_lambda) result(H)
+   function fd_hardening_modulus(model, sig, state, dg_by_dsig, h_lambda) result(H)
       !! ∂F/∂λ at fixed σ: advance the internal state by deps_p = h_lambda·m and
       !! 2·h_lambda·m through update_hardening and difference the yield function.
       !!
@@ -49,20 +50,21 @@ contains
       !! central difference would not measure ∂F/∂λ.
       class(csm_model_t), intent(in) :: model
       real(wp),           intent(in) :: sig(6)
+      real(wp),           intent(in) :: state(:)
       real(wp),           intent(in) :: dg_by_dsig(6)  !! Plastic flow direction m
       real(wp),           intent(in) :: h_lambda       !! Plastic multiplier step [-]
       real(wp) :: H
 
-      class(csm_model_t), allocatable :: model_1, model_2
+      real(wp) :: state_1(size(state)), state_2(size(state))
 
-      allocate(model_1, source=model)
-      call model_1%update_hardening(h_lambda * dg_by_dsig)
+      state_1 = state
+      call model%update_hardening(state_1, h_lambda * dg_by_dsig)
 
-      allocate(model_2, source=model)
-      call model_2%update_hardening(2.0_wp * h_lambda * dg_by_dsig)
+      state_2 = state
+      call model%update_hardening(state_2, 2.0_wp * h_lambda * dg_by_dsig)
 
-      H = (-3.0_wp * model%yield_fn(sig) + 4.0_wp * model_1%yield_fn(sig) &
-           - model_2%yield_fn(sig)) / (2.0_wp * h_lambda)
+      H = (-3.0_wp * model%yield_fn(sig, state) + 4.0_wp * model%yield_fn(sig, state_1) &
+           - model%yield_fn(sig, state_2)) / (2.0_wp * h_lambda)
    end function fd_hardening_modulus
 
 end module mod_fd_checks

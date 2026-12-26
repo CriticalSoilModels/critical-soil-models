@@ -29,10 +29,15 @@ use critical_soil_models, only: wp, mcss_model_t, mcss_model, &
                                 integrator_params_t, integrate_stress, INTEGRATION_EULER
 
 type(mcss_model_t) :: model
+real(wp) :: sig(6), deps(6)
+real(wp), allocatable :: state(:)   ! state variables, kept by you like the stress
+
 model = mcss_model(G=10000.0_wp, nu=0.3_wp, c_peak=10.0_wp, c_res=2.0_wp, &
                    phi_peak=30.0_wp, phi_res=20.0_wp, psi_peak=10.0_wp, psi_res=0.0_wp, &
-                   factor=100.0_wp)                        ! virgin state, parameters checked
-call integrate_stress(model, sig, deps, INTEGRATION_EULER, integrator_params_t(ftol=1.0e-8_wp))
+                   factor=100.0_wp)                        ! parameters checked
+allocate(state(model%n_state()))
+call model%initial_state(state)                             ! virgin: peak strength
+call integrate_stress(model, sig, state, deps, INTEGRATION_EULER, integrator_params_t(ftol=1.0e-8_wp))
 ```
 
 It exports the working precision `wp`, the base type `csm_model_t`, the stress integrators
@@ -43,10 +48,10 @@ the continuum tangent (`model%elastoplastic_tangent`, `continuum_tangent`), and 
 - the same in pure form on plain data, for the functional / GPU path (`mcss_params(...)`,
   `mcss_initial_state(params)`, `mcss_check_params(params)`);
 - PROPS / STATEV helpers for UMAT-style input: `mcss_set_params(...)` builds `PROPS` from labelled
-  inputs, `mcss_initial_statev(...)` builds `STATEV`, `mcss_from_props` / `mcss_load_state` /
-  `mcss_save_state` read and write them (pure forms: `mcss_params_from_props`,
+  inputs, `mcss_initial_statev(...)` builds `STATEV`, `mcss_from_props` reads `PROPS`, and
+  `STATEV` is passed as the state (pure forms: `mcss_params_from_props`,
   `mcss_state_from_statev`, `mcss_statev_from_state`);
-- labels: `model%state_names()` names each entry of `model%snapshot(values)`, and
+- labels: `model%state_names()` names each state variable, and
   `mcss_props_names()` names each PROPS entry.
 
 MCSS PROPS has 18 entries: `G, nu, c_peak, c_res, phi_peak, phi_res, psi_peak, psi_res` (angles in

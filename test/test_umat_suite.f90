@@ -4,7 +4,7 @@
 module mod_test_umat_suite
    use mod_csm_kinds,        only: wp
    use mod_umat_mcss,        only: umat_mcss
-   use mod_mcss_model,       only: mcss_model_t, mcss_from_props, mcss_load_state, mcss_save_state
+   use mod_mcss_model,       only: mcss_model_t, mcss_from_props
    use mod_integrate_stress, only: integrate_stress, integrator_params_t, INTEGRATION_EULER
    use testdrive,            only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -70,13 +70,11 @@ contains
 
       ! --- the model driven directly with the same vectors
       model = mcss_from_props(MCSS_PROPS)
-      call mcss_load_state(model, statev_ref)
       sig_ref = SIG0
-      call integrate_stress(model, sig_ref, DEPS, INTEGRATION_EULER, &
+      call integrate_stress(model, sig_ref, statev_ref, DEPS, INTEGRATION_EULER, &
                             integrator_params_t(ftol=model%yield_tol))
-      call mcss_save_state(model, statev_ref)
 
-      call check(error, model%state%eps_p_eq > 0.0_wp, .true., more="UMAT 3D: test step is not plastic")
+      call check(error, statev_ref(10) > 0.0_wp, .true., more="UMAT 3D: test step is not plastic")
       if (allocated(error)) return
 
       write(msg, '("UMAT 3D: max |stress - direct| = ", es10.3, ", max |statev - direct| = ", es10.3)') &

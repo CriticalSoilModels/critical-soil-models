@@ -10,7 +10,7 @@ module mod_test_mcss_derivatives_suite
    use mod_csm_kinds,         only: wp
    use mod_mcss_types,        only: mcss_params_t, mcss_state_t, DEFAULT_AS_PARAMS
    use mod_mcss_model,        only: mcss_model_t
-   use mod_mcss_functions,    only: mcss_update_hardening
+   use mod_mcss_functions,    only: MCSS_NSTATEV
    use mod_stress_invariants, only: calc_sig_inv
    use mod_strain_invariants, only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
    use mod_fd_checks,         only: fd_flow_rule, fd_hardening_modulus
@@ -69,7 +69,7 @@ contains
    ! ---------------------------------------------------------------------------
 
    function make_model(c_peak, c_res) result(model)
-      !! MCSS model at peak state with zero plastic strain.
+      !! MCSS parameters; model%initial_state gives the peak state, zero plastic strain.
       real(wp), intent(in) :: c_peak, c_res
       type(mcss_model_t) :: model
 
@@ -83,12 +83,6 @@ contains
       model%params%psi_res   = PSI_RES
       model%params%factor    = FACTOR
       model%params%as_params = DEFAULT_AS_PARAMS
-
-      model%state%c     = c_peak
-      model%state%phi   = PHI_PEAK
-      model%state%psi   = PSI_PEAK
-      model%state%eps_p    = 0.0_wp
-      model%state%eps_p_eq = 0.0_wp
 
       model%yield_tol = 1.0e-8_wp
       model%max_substeps = 0
@@ -141,36 +135,38 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: p, q, lode
+      real(wp) :: p, q, lode, state(MCSS_NSTATEV)
       character(len=100) :: msg
 
       model = make_model(C_PEAK, C_RES)
+      call model%initial_state(state)
 
       call calc_sig_inv(SIG_GENERAL, p, q, lode)
       write(msg, '("SIG_GENERAL must lie in the inner region, lode [deg] =", f8.3)') lode / DEG_TO_RAD
       call check(error, abs(lode) < model%params%as_params%lode_t, .true., more=trim(msg))
       if (allocated(error)) return
 
-      call check_rel_vec(error, model%flow_rule(SIG_GENERAL), &
-                         fd_flow_rule(model, SIG_GENERAL, H_SIG), TOL_FLOW, "inner")
+      call check_rel_vec(error, model%flow_rule(SIG_GENERAL, state), &
+                         fd_flow_rule(model, SIG_GENERAL, state, H_SIG), TOL_FLOW, "inner")
    end subroutine test_flow_rule_inner
 
    subroutine test_flow_rule_outer(error)
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: p, q, lode
+      real(wp) :: p, q, lode, state(MCSS_NSTATEV)
       character(len=100) :: msg
 
       model = make_model(C_PEAK, C_RES)
+      call model%initial_state(state)
 
       call calc_sig_inv(SIG_NEAR_TXC, p, q, lode)
       write(msg, '("SIG_NEAR_TXC must lie in the outer region, lode [deg] =", f8.3)') lode / DEG_TO_RAD
       call check(error, abs(lode) > model%params%as_params%lode_t, .true., more=trim(msg))
       if (allocated(error)) return
 
-      call check_rel_vec(error, model%flow_rule(SIG_NEAR_TXC), &
-                         fd_flow_rule(model, SIG_NEAR_TXC, H_SIG), TOL_FLOW, "outer")
+      call check_rel_vec(error, model%flow_rule(SIG_NEAR_TXC, state), &
+                         fd_flow_rule(model, SIG_NEAR_TXC, state, H_SIG), TOL_FLOW, "outer")
    end subroutine test_flow_rule_outer
 
    ! ---------------------------------------------------------------------------
@@ -182,13 +178,14 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: m(6)
+      real(wp) :: m(6), state(MCSS_NSTATEV)
 
       model = make_model(C_PEAK, C_RES)
-      m     = model%plastic_potential(SIG_GENERAL)
+      call model%initial_state(state)
+      m     = model%plastic_potential(SIG_GENERAL, state)
 
-      call check_rel(error, model%hardening_modulus(SIG_GENERAL, m), &
-                     fd_hardening_modulus(model, SIG_GENERAL, m, H_LAMBDA), &
+      call check_rel(error, model%hardening_modulus(SIG_GENERAL, state, m), &
+                     fd_hardening_modulus(model, SIG_GENERAL, state, m, H_LAMBDA), &
                      TOL_H, "virgin")
    end subroutine test_hmod_virgin
 
@@ -197,14 +194,15 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: m(6)
+      real(wp) :: m(6), state(MCSS_NSTATEV)
 
       model = make_model(C_PEAK, C_RES)
-      m     = model%plastic_potential(SIG_GENERAL)
-      call mcss_update_hardening(model%params, model%state, (EPS_Q_PRE / eps_q_of(m)) * m)
+      call model%initial_state(state)
+      m     = model%plastic_potential(SIG_GENERAL, state)
+      call model%update_hardening(state, (EPS_Q_PRE / eps_q_of(m)) * m)
 
-      call check_rel(error, model%hardening_modulus(SIG_GENERAL, m), &
-                     fd_hardening_modulus(model, SIG_GENERAL, m, H_LAMBDA), &
+      call check_rel(error, model%hardening_modulus(SIG_GENERAL, state, m), &
+                     fd_hardening_modulus(model, SIG_GENERAL, state, m, H_LAMBDA), &
                      TOL_H, "proportional")
    end subroutine test_hmod_proportional
 
@@ -214,14 +212,15 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: m(6)
+      real(wp) :: m(6), state(MCSS_NSTATEV)
 
       model = make_model(C_PEAK, C_RES)
-      call mcss_update_hardening(model%params, model%state, EPS_P_SHEAR)
-      m     = model%plastic_potential(SIG_GENERAL)
+      call model%initial_state(state)
+      call model%update_hardening(state, EPS_P_SHEAR)
+      m     = model%plastic_potential(SIG_GENERAL, state)
 
-      call check_rel(error, model%hardening_modulus(SIG_GENERAL, m), &
-                     fd_hardening_modulus(model, SIG_GENERAL, m, H_LAMBDA), &
+      call check_rel(error, model%hardening_modulus(SIG_GENERAL, state, m), &
+                     fd_hardening_modulus(model, SIG_GENERAL, state, m, H_LAMBDA), &
                      TOL_H, "non-proportional")
    end subroutine test_hmod_non_proportional
 
@@ -231,13 +230,14 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: m(6)
+      real(wp) :: m(6), state(MCSS_NSTATEV)
 
       model = make_model(0.0_wp, 0.0_wp)
-      m     = model%plastic_potential(SIG_GENERAL)
+      call model%initial_state(state)
+      m     = model%plastic_potential(SIG_GENERAL, state)
 
-      call check_rel(error, model%hardening_modulus(SIG_GENERAL, m), &
-                     fd_hardening_modulus(model, SIG_GENERAL, m, H_LAMBDA), &
+      call check_rel(error, model%hardening_modulus(SIG_GENERAL, state, m), &
+                     fd_hardening_modulus(model, SIG_GENERAL, state, m, H_LAMBDA), &
                      TOL_H, "cohesionless")
    end subroutine test_hmod_cohesionless
 

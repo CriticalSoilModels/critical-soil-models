@@ -53,7 +53,6 @@ integrators must replace them):
 - `stdlib_logger` warnings in the cutting plane (@sec-cp-negative): I/O.
 - `error stop` on non-convergence (@sec-substep, @sec-drift, @sec-cutting-plane): a returned status is the GPU form,
   which also fits returning `PNEWDT < 1` to the solver.
-- `snapshot`/`restore` through allocatable arrays: a flat integrator copies `state_t` instead.
 
 *Considered and rejected (2026-09-30):* a root abstract type above `csm_model_t` with a type-bound
 `update_stress(sig, deps, dt)` and the integrator choice stored on the model. It grows the class layer,
@@ -86,7 +85,7 @@ against rules 3–4.
 
 Every model uses the generic modified-Euler integrator with automatic substepping
 (#code("src/integrators/euler_substep.f90"), after Sloan et al. 2001). It calls only the deferred procedures
-of `csm_model_t` (yield function, gradients, $H$, state update, snapshot/restore), so nothing in this chapter
+of `csm_model_t` (yield function, gradients, $H$, state update), so nothing in this chapter
 is model-specific; the MCSS values quoted come from the MCSS tests. Control parameters live in `integrator_params_t` (#code("src/integrators/integrator_params.f90"), shared by both integrators);
 every field has a default:
 
@@ -111,7 +110,7 @@ $ d F = (partial F)/(partial bold(sigma)) dot d bold(sigma) + (partial F)/(parti
 Solving for $d lambda$ with $bold(n) = partial F \/ partial bold(sigma)$:
 $ d lambda = (bold(n) dot bold(D)^e d bold(epsilon))/(bold(n) dot bold(D)^e bold(m) - H), quad
   H := (partial F)/(partial bold(kappa)) dot (d bold(kappa))/(d lambda) = lr((d F)/(d lambda)|)_(bold(sigma) "fixed") $ <H-def>
-This is the denominator in `euler_step` (#code("euler_substep.f90:158")) and in the drift correction (@sec-drift). $H > 0$ means $F$ grows with plastic flow at fixed stress,
+This is the denominator in `euler_step` (#code("euler_substep.f90:165")) and in the drift correction (@sec-drift). $H > 0$ means $F$ grows with plastic flow at fixed stress,
 i.e. the surface shrinks: *softening*. Each model supplies $H$ through `hardening_modulus`; the last form of @H-def is what the FD check
 (#code("test/fd_checks.f90")) measures, for any model.
 
@@ -135,9 +134,9 @@ $bold(D)^"ep"$ converges faster than with $bold(D)^e$ but not quadratically; the
 *Implementation* (decided 2026-10-01):
 - `continuum_tangent(stiff_e, n_vec, m_vec, H, stiff_ep, is_singular)`, a pure subroutine on plain arrays
   (#code("src/core/csm_tangent.f90"); GPU path, exported). It does not decide whether the point is plastic.
-- `csm_model_t%elastoplastic_tangent(sig, ftol, stiff_ep)` (#code("src/core/csm_model.f90:123")), a concrete
+- `csm_model_t%elastoplastic_tangent(sig, state, ftol, stiff_ep)` (#code("src/core/csm_model.f90:139")), a concrete
   (not deferred) binding written once from the deferred procedures; a model may override it.
-  Elastic if $F(bold(sigma)) < -"ftol"$ (line 139); otherwise @D-ep. A subroutine, not a function, because it logs.
+  Elastic if $F(bold(sigma)) < -"ftol"$ (line 156); otherwise @D-ep. A subroutine, not a function, because it logs.
 - Per-model pure wrapper for the GPU path: `mcss_continuum_tangent` (#code("mcss_functions.f90:233")). Linear
   elastic has none (always elastic).
 - element-driver's `csm_update` returns `elastoplastic_tangent` at the end stress, with `iparams%ftol`.
@@ -180,27 +179,27 @@ elastic-tangent iteration had jumped to a distant one. Open (@sec-bug-log).
 == Algorithm <sec-substep>
 
 + *Elastic predictor*: $bold(sigma)_"tr" = bold(sigma) + bold(D)^e Delta bold(epsilon)$. If $F(bold(sigma)_"tr") < "ftol"$ the step is elastic.
-+ *Elastic–plastic split* (line 75, @sec-split): find $alpha in [0, 1]$ where the elastic path
++ *Elastic–plastic split* (line 76, @sec-split): find $alpha in [0, 1]$ where the elastic path
   $bold(sigma) + alpha Delta bold(sigma)^e$, $Delta bold(sigma)^e = bold(D)^e Delta bold(epsilon)$, crosses the surface. The plastic part is
   $Delta bold(epsilon)_"ep" = (1 - alpha) Delta bold(epsilon)$, integrated over pseudo-time $T in [0, 1]$.
-+ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 139) solves the consistency condition
++ *Substep of size $Delta T$*. Each explicit step (`euler_step`, line 140) solves the consistency condition
   @H-def for $d lambda >= 0$ and returns $Delta bold(sigma) = bold(D)^e (Delta bold(epsilon) - d lambda thin bold(m))$. Two estimates:
   $ Delta bold(sigma)_1 = Delta bold(sigma)(bold(sigma), bold(kappa)), quad
     Delta bold(sigma)_2 = Delta bold(sigma)(bold(sigma) + Delta bold(sigma)_1, bold(kappa) + Delta bold(kappa)_1), quad
     Delta bold(epsilon) = Delta T thin Delta bold(epsilon)_"ep" $
-  The state is snapshotted before and restored after the second estimate, so a rejected substep
+  The state array is copied before and put back after the second estimate, so a rejected substep
   leaves no trace.
-+ *Error estimate* (line 106):
++ *Error estimate* (line 107):
   $ R = (1/2 norm(Delta bold(sigma)_1 - Delta bold(sigma)_2)) / max(norm(bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)), 10^(-12)) $ <err>
-+ *Reject* if $R > "stol"$ (line 109): shrink toward the size the estimate predicts will pass,
++ *Reject* if $R > "stol"$ (line 110): shrink toward the size the estimate predicts will pass,
   $ Delta T arrow.l max(q Delta T, Delta T_min), quad q = 0.9 sqrt("stol" \/ R) $ <shrink>
 + *Accept* otherwise: $bold(sigma) arrow.l bold(sigma) + 1/2 (Delta bold(sigma)_1 + Delta bold(sigma)_2)$, advance the state by the average plastic
-  strain, drift-correct if $|F| > "ftol"$ (@sec-drift), $T arrow.l T + Delta T$, then (lines 125–129)
+  strain, drift-correct if $|F| > "ftol"$ (@sec-drift), $T arrow.l T + Delta T$, then (lines 126–130)
   $ Delta T arrow.l min(g Delta T, 1 - T), quad
     g = cases(min(q, 1) & "if the previous attempt was rejected",
               min(q, g_max) & "otherwise") $ <grow>
   with $q$ from @shrink evaluated with $max(R, 10^(-12))$ and $g_max$ = `max_growth`.
-+ *Attempt cap* (line 93): every attempt, accepted or rejected, counts toward `max_substeps`. When
++ *Attempt cap* (line 94): every attempt, accepted or rejected, counts toward `max_substeps`. When
   it is exceeded the integration stops with `error stop`. This is what catches a step that keeps
   failing at $Delta T_min$ (@shrink cannot shrink it further), which previously looped forever.
 
@@ -210,8 +209,8 @@ Growth is not needed for correctness: error control rejects any substep that is 
 cap is about not wasting work and not over-trusting @err.
 - *Reject/retry cycles.* Without the cap, $q$ in @grow is unbounded as $R -> 0$: with the
   $10^(-12)$ floor, $q = 0.9 sqrt(10^(-4) \/ 10^(-12)) approx 9000$. The next substep then takes the whole remaining
-  increment, fails, and is recomputed smaller. Each failure costs two stress evaluations plus a
-  snapshot and restore, all discarded.
+  increment, fails, and is recomputed smaller. Each failure costs two stress evaluations and two
+  state copies, all discarded.
 - *A small $R$ can be a coincidence.* $R$ compares two estimates at the start and end of the substep;
   they can agree while both being poor, for instance when the path crosses the Abbo–Sloan transition
   $theta_T$ or during the fast early part of exponential softening. A small $R$ on one substep says
@@ -223,16 +222,16 @@ cap is about not wasting work and not over-trusting @err.
 
 == Elastic–plastic split and the unloading check <sec-split>
 
-`find_yield_intersection` (line 171). Let $F_0 = F(bold(sigma))$; the caller guarantees $F(bold(sigma) + Delta bold(sigma)^e) > "ftol"$.
+`find_yield_intersection` (line 172). Let $F_0 = F(bold(sigma))$; the caller guarantees $F(bold(sigma) + Delta bold(sigma)^e) > "ftol"$.
 - $F_0 < -"ftol"$ (start inside): Pegasus on $[0, 1]$.
-- $F_0 >= -"ftol"$ (start on the surface): check the loading direction (line 194),
+- $F_0 >= -"ftol"$ (start on the surface): check the loading direction (line 195),
   $ cos theta_(n sigma) = (bold(n) dot Delta bold(sigma)^e) / (norm(bold(n)) norm(Delta bold(sigma)^e)) $
   where $theta_(n sigma)$ is the angle between $bold(n)$ and $Delta bold(sigma)^e$. If $cos theta_(n sigma) >= -"LOAD_TOL"$ ($10^(-6)$) the step loads from the start: $alpha = 0$. Otherwise the path *unloads
   into the elastic region and re-crosses the surface within the same increment*; `find_reentry`
-  (line 204) scans $N = 10$ points for the first outside point and the last inside point before it,
+  (line 205) scans $N = 10$ points for the first outside point and the last inside point before it,
   refining the bracket up to 3 times, then runs Pegasus on it. If no inside point is resolved the
   excursion is below resolution and $alpha = 0$.
-- Pegasus (`pegasus`, line 245) stops with `error stop` after `max_intersection_iters`.
+- Pegasus (`pegasus`, line 246) stops with `error stop` after `max_intersection_iters`.
 
 *Why the direction at the start is enough.* The routine only receives the total strain increment
 $Delta bold(epsilon)$; the strain history *within* the increment is unknown. Like every UMAT, the integrator therefore
@@ -271,7 +270,7 @@ in stress and $2.8 times 10^(-6)$ in $epsilon_q^p$. With the old $alpha = 0$ beh
 
 == Drift correction <sec-drift>
 
-`correct_drift` (line 283), after Sloan et al. (2001) and legacy `EndOfStepCorrection`. Each iteration
+`correct_drift` (line 284), after Sloan et al. (2001) and legacy `EndOfStepCorrection`. Each iteration
 starts from $F_0 = F(bold(sigma), bold(kappa))$ and stops when $|F_0| < "ftol"$:
 + *Consistent correction* (stress and state):
   $ d lambda = F_0 / (bold(n) dot bold(D)^e bold(m) - H), quad bold(sigma)_c = bold(sigma) - d lambda thin bold(D)^e bold(m), quad bold(kappa)_c = bold(kappa)(d lambda thin bold(m)) $
@@ -314,10 +313,10 @@ $ Delta gamma = phi^((i)) / (bold(nu)^((i)) : bold(D)^((i)) : bold(r)^((i)) - bo
 With the paper's symbols mapped to ours, $phi -> F$, $bold(nu) -> bold(n)$, $bold(r) -> bold(m)$, $bold(xi) dot bold(h) -> H$, $Delta gamma -> Delta lambda$, and $bold(B) = bold(0)$
 (no elastic–plastic coupling in our models), the implementation (line 28) is:
 $ bold(sigma)^((0)) = bold(sigma)_n + bold(D)^e Delta bold(epsilon), quad bold(kappa)^((0)) = bold(kappa)_n; quad "stop if" F^((0)) < "ftol" $
-$ Delta lambda^((k)) &= F^((k)) / (bold(n)^((k)) dot bold(D)^(e,(k)) bold(m)^((k)) - H^((k))) quad arrow.l #code("line 66") \
+$ Delta lambda^((k)) &= F^((k)) / (bold(n)^((k)) dot bold(D)^(e,(k)) bold(m)^((k)) - H^((k))) quad arrow.l #code("line 67") \
   bold(sigma)^((k+1)) &= bold(sigma)^((k)) - Delta lambda^((k)) bold(D)^(e,(k)) bold(m)^((k)) \
-  bold(kappa)^((k+1)) &= bold(kappa)^((k)) "advanced by" Delta bold(epsilon)^p = Delta lambda^((k)) bold(m)^((k)) quad arrow.l #code("line 86") $ <cp-iter>
-until $|F^((k+1))| < "ftol"$ (line 89). Each linearisation defines a straight "cut" $phi = 0$; the iterate is projected
+  bold(kappa)^((k+1)) &= bold(kappa)^((k)) "advanced by" Delta bold(epsilon)^p = Delta lambda^((k)) bold(m)^((k)) quad arrow.l #code("line 87") $ <cp-iter>
+until $|F^((k+1))| < "ftol"$ (line 90). Each linearisation defines a straight "cut" $phi = 0$; the iterate is projected
 onto it with $bold(D)^e$ as the metric. The cuts become tangent to the yield surface in the limit, where the
 paper states consistency is restored at a quadratic rate (Fig. 2). Only first derivatives are used.
 
@@ -328,7 +327,7 @@ paper states consistency is restored at a quadratic rate (Fig. 2). Only first de
 - *Linear stress update.* The paper evaluates $bold(sigma) = bold(sigma)(bold(epsilon)^e, bold(q))$ from a possibly nonlinear elastic law;
   here the update is $bold(sigma) arrow.l bold(sigma) - Delta lambda bold(D)^e bold(m)$ with $bold(D)^e$ re-evaluated at each iterate. Identical for constant $bold(D)^e$ (MCSS).
 - *Failure modes, not addressed in the paper:* denominator $<= 0$ (softening exceeds the elastic
-  stiffness, line 70) and `max_return_iters` exceeded (line 92) both end with `error stop`.
+  stiffness, line 71) and `max_return_iters` exceeded (line 93) both end with `error stop`.
 - *Negative $Delta lambda$* is allowed and logged (@sec-cp-negative); the paper's Kuhn–Tucker condition (2b)
   requires $dot(gamma) >= 0$ but the iteration does not enforce it.
 
@@ -336,7 +335,7 @@ paper states consistency is restored at a quadratic rate (Fig. 2). Only first de
 
 *Decision (2026-09-30):* do not stop. The iteration continues; `update_hardening` with $Delta lambda < 0$ still
 *accumulates* damage ($epsilon_q^p$ grows by $|Delta lambda| thin epsilon_q ("dev" bold(m))$), on the reasoning that later iterations may
-reverse the overshoot. Each occurrence is logged through the stdlib logger (line 81):
+reverse the overshoot. Each occurrence is logged through the stdlib logger (line 82):
 ```
 WARN: negative plastic multiplier: iteration 2, dlambda = -2.1892E-09, F = -2.3131E-05
 ```
@@ -393,35 +392,35 @@ and the tangent products come from fortnum (pinned git dependency, `fpm.toml`).
 
 === Residual
 
-From the elastic trial stress $bold(sigma)^"tr" = bold(sigma)_n + bold(D)^e Delta bold(epsilon)$ (line 81; elastic if $F(bold(sigma)^"tr") < "ftol"$, line 84), the
+From the elastic trial stress $bold(sigma)^"tr" = bold(sigma)_n + bold(D)^e Delta bold(epsilon)$ (line 83; elastic if $F(bold(sigma)^"tr") < "ftol"$, line 86), the
 unknowns are $bold(sigma)$ (the end stress) and $Delta lambda$:
-$ bold(m) &= partial G \/ partial bold(sigma) (bold(sigma); bold(kappa)_n) quad arrow.l #code("line 155") \
-  bold(kappa) &= bold(kappa)_n "advanced by" Delta bold(epsilon)^p = Delta lambda thin bold(m) quad arrow.l #code("line 156") \
-  bold(R)_sigma &= bold(sigma) - bold(sigma)^"tr" + Delta lambda thin bold(D)^e bold(m) = bold(0) quad arrow.l #code("line 157") \
-  R_F &= F(bold(sigma); bold(kappa)) = 0 quad arrow.l #code("line 158") $ <impl-res>
+$ bold(m) &= partial G \/ partial bold(sigma) (bold(sigma); bold(kappa)_n) quad arrow.l #code("line 158") \
+  bold(kappa) &= bold(kappa)_n "advanced by" Delta bold(epsilon)^p = Delta lambda thin bold(m) quad arrow.l #code("line 159") \
+  bold(R)_sigma &= bold(sigma) - bold(sigma)^"tr" + Delta lambda thin bold(D)^e bold(m) = bold(0) quad arrow.l #code("line 160") \
+  R_F &= F(bold(sigma); bold(kappa)) = 0 quad arrow.l #code("line 161") $ <impl-res>
 Backward Euler in $bold(sigma)$ and $bold(kappa)$; the flow direction is evaluated at the end stress but the *start* state $bold(kappa)_n$.
 That choice makes the plastic strain that returns the stress and the one that drives the hardening the same
-vector without adding the internal variables as unknowns (which `csm_model_t` does not expose; `snapshot`
-could, at the cost of model-specific scaling). Fully implicit in $bold(kappa)$ would take $bold(m)(bold(sigma); bold(kappa))$; the difference is
+vector without adding the internal variables as unknowns (possible with the state array,
+at the cost of model-specific scaling). Fully implicit in $bold(kappa)$ would take $bold(m)(bold(sigma); bold(kappa))$; the difference is
 $O(Delta lambda thin Delta bold(kappa) thin partial bold(m) \/ partial bold(kappa))$, second order in the increment for MCSS ($psi$ softens).
 
 *Scaling.* Solved in $bold(x) = [bold(sigma) \/ s, thin Delta lambda thin d \/ s]$ with residual $[bold(R)_sigma \/ s, thin R_F \/ s]$, $s = max(max_i |sigma_i^"tr"|, 1 "kPa")$ and
-$d = max_(i j) |D^e_(i j)|$ (lines 94, 106), so all seven unknowns and residuals are $O(1)$ and the solver's absolute
+$d = max_(i j) |D^e_(i j)|$ (lines 97, 109), so all seven unknowns and residuals are $O(1)$ and the solver's absolute
 tolerance is $"ftol" \/ s$.
 
-*Solver.* fortnum `multiroot_hybrids` (line 108): Powell's hybrid method as in MINPACK `hybrd` (dogleg trust
+*Solver.* fortnum `multiroot_hybrids` (line 111): Powell's hybrid method as in MINPACK `hybrd` (dogleg trust
 region, forward-difference Jacobian, Broyden updates); success only when $||bold(R)||_infinity <= "ftol" \/ s$. Start from the
-first cutting-plane step $Delta lambda_0 = F^"tr" \/ (bold(n) dot bold(D)^e bold(m) - H)$ (zero if that denominator is not positive, line 103). No
+first cutting-plane step $Delta lambda_0 = F^"tr" \/ (bold(n) dot bold(D)^e bold(m) - H)$ (zero if that denominator is not positive, line 106). No
 model supplies second derivatives: the Jacobian is by finite differences. Failure (iteration cap
 `max_return_iters` or stagnation) is `error stop` with the residual norm, as for the other integrators; a
-negative $Delta lambda$ at the root also stops (line 116).
+negative $Delta lambda$ at the root also stops (line 119).
 
 === Algorithmic tangent
 
 $bold(R)(bold(x), Delta bold(epsilon)) = bold(0)$ at the root, so by the implicit function theorem
 $ (d bold(x)) / (d Delta bold(epsilon)) = - bold(J)_x^(-1) (partial bold(R)) / (partial Delta bold(epsilon)), quad (partial bold(R)_sigma) / (partial Delta bold(epsilon)) = - bold(D)^e \/ s, quad (partial R_F) / (partial Delta bold(epsilon)) = bold(0), quad bold(D)^"alg" = s (d bold(x)_(1:6)) / (d Delta bold(epsilon)) $
-(lines 181, 188), without differentiating the iterations: fortnum `multiroot_jvp`, one solve per strain
-component (line 186). $bold(J)_x$ is re-evaluated by central differences at the root, step $epsilon_"mach"^(1\/3) max(|x_j|, 1)$ (line 202),
+(lines 184, 191), without differentiating the iterations: fortnum `multiroot_jvp`, one solve per strain
+component (line 189). $bold(J)_x$ is re-evaluated by central differences at the root, step $epsilon_"mach"^(1\/3) max(|x_j|, 1)$ (line 205),
 error $O(h^2)$. Non-symmetric for $psi != phi$, like $bold(D)^"ep"$.
 
 === Verification
@@ -669,15 +668,15 @@ compressive range.
   [10], [$epsilon_q^p$], [accumulated equivalent plastic strain, drives softening], [—],
 )
 Layout defined only in the pure conversions `mcss_state_from_statev` / `mcss_statev_from_state`
-(#code("mcss_functions.f90"), section "PROPS / STATEV"); `mcss_load_state` / `mcss_save_state` and
-`snapshot` / `restore` (#code("mcss_model.f90")) wrap them. Legacy
+(#code("mcss_functions.f90"), section "PROPS / STATEV"); `STATEV` is passed
+to the integrator as the `state` argument, and the model converts it. Legacy
 initialises the state to peak values at `KSTEP = 1`, `KINC = 1`; here the caller does, with
 `mcss_initial_statev(c_peak, phi_peak, psi_peak)` (peak values as in `PROPS(3)`, `PROPS(5)`, `PROPS(7)`,
-angles in degrees). `STATEV = 0` gives NaN stress.
+angles in degrees) or `model%initial_state(state)`. `STATEV = 0` gives NaN stress.
 
 *Names.* `model%state_names()` (deferred in `csm_model_t`, #code("src/core/csm_model.f90")) returns one name per
-entry of `snapshot`, in the same order, so a driver can label state output without knowing the layout:
-`names = model%state_names()` and `call model%snapshot(values)` give column headers and one row. For
+state variable, in the order of the state array, so a driver can label state output without knowing the layout:
+`names = model%state_names()` gives the column headers, the state array one row. For
 MCSS the names are the plain-data constant `MCSS_STATE_NAMES` (#code("mcss_types.f90")), which is also the
 `STATEV` layout: `c`, `phi`, `psi`, `eps_p_11`, `eps_p_22`, `eps_p_33`, `gamma_p_12`, `gamma_p_13`, `gamma_p_23`,
 `eps_p_eq` (shear slots are engineering shear, $gamma = 2 epsilon$; units as in the table). Linear elastic returns
@@ -740,8 +739,8 @@ Source: #code("test/fd_checks.f90") (generic, any `csm_model_t`) and
 *Flow rule*, central difference in each Voigt slot, step $h_sigma = 10^(-4)$ kPa:
 $ (partial F)/(partial sigma_i) approx (F(bold(sigma) + h_sigma bold(e)_i) - F(bold(sigma) - h_sigma bold(e)_i))/(2 h_sigma) $
 
-*Hardening modulus*, the last form of @H-def: copy the model (`allocate(..., source=model)`), advance
-its state with `update_hardening(h_λ m)` and `update_hardening(2 h_λ m)`, and difference $F$ at fixed
+*Hardening modulus*, the last form of @H-def: copy the state, advance
+it with `update_hardening(state, h_λ m)` and `update_hardening(state, 2 h_λ m)`, and difference $F$ at fixed
 $bold(sigma)$ with a second-order *forward* difference:
 $ H approx (-3 F_0 + 4 F_1 - F_2)/(2 h_lambda), quad F_k = F(bold(sigma); bold(kappa) "after" k h_lambda bold(m)), quad h_lambda = 10^(-7) $
 Only $lambda >= 0$ is physical. With a monotonic softening variable a *negative* step also advances
@@ -865,7 +864,7 @@ smoothing switch, $N_S$, viscous-formulation switch, FTOL, max iterations, integ
 What maps directly onto `csm_model_t`: $F$, $bold(n)$, $bold(m)$, the elastic stiffness from the state $G, K$,
 and $H = -L thin bold(a) dot bold(m)$ for the rate-independent part. The generic integrators then replace MCSR's
 own (@sec-integration). What does *not* map:
-+ *Time.* No deferred procedure receives $Delta t$ or the strain rate; `update_hardening(deps_p)` sees only
++ *Time.* No deferred procedure receives $Delta t$ or the strain rate; `update_hardening(state, deps_p)` sees only
   the plastic strain (also noted in `future_considerations.md`, item 4).
 + *Rate forcing inside the plastic step.* The $L b thin d I$ numerator term is a change of state driven by
   $d I$, not by $d lambda$; the generic consistency condition @H-def has no slot for it. $H_"vp"$ depends on
@@ -1112,10 +1111,12 @@ the decision or fixes the bug. Details stay in the section referenced.
   [10-02], [PROPS/STATEV conversions are pure functions on plain data in `mcss_functions.f90` (`mcss_params_from_props`, `mcss_iparams_from_props`, `mcss_state_from_statev`, `mcss_statev_from_state`, `mcss_set_params`, `mcss_props_names`, `mcss_initial_statev`; layouts documented there); `mcss_from_props`, `mcss_load_state`, `mcss_save_state`, `snapshot`, `restore` wrap them; all exported], [Every helper has a pure functional form and an OOP wrapper, so the GPU path needs no class layer (@ch-principles); one place for the index layout], [@sec-statev], [`74b183b`],
   [10-02], [One-step initialisation: `mcss_model(...)` (OOP) and `mcss_params` + `mcss_initial_state` (pure) from labelled inputs; `mcss_check_params` validates, `mcss_model` stops on a bad value; virgin state only; no integrator settings as inputs; `linear_elastic_model(G, nu)` + `le_check_params`], [Enter every parameter once; the state follows from the parameters, so `STATEV = 0` cannot happen on this path. Pre-softened starts not needed (user, 2026-10-02). Name `mcss_model`, not an overloaded `mcss_model_t(...)` constructor], [@sec-mcss-init], [`74b183b`],
   [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [`0e7e5ad`, csm-tensors `1d18c36`],
-  [12-16], [Implicit (backward Euler) return `implicit_return` / `_INTEG_IMPLICIT`, generic over `csm_model_t`, with the algorithmic tangent from the implicit function theorem], [Large steps in one solve; a consistent tangent for Newton in the PDE solver], [@sec-implicit], [—],
-  [12-16], [fortnum is a hard dependency, pinned to a commit (`5107082`); used only in the class layer (integrators), never in `*_functions.f90`], [User decision; pre-1.0, single maintainer, so pinned; `class(*)` contexts are CPU-only (@ch-principles)], [@sec-implicit], [—],
-  [12-16], [Implicit return: flow direction at the end stress and the *start* state, $bold(m)(bold(sigma)_(n+1); bold(kappa)_n)$, used for both the stress return and the hardening], [Same plastic strain in both updates without internal variables as unknowns; differs from fully implicit at second order], [@sec-implicit], [—],
-  [12-16], [Implicit return Jacobian by finite differences (forward in the solver, central for the tangent); no second derivatives required from models], [Works for every model now; exact Jacobian (fortad) to follow and be checked against it], [@sec-implicit], [—],
+  [12-16], [Implicit (backward Euler) return `implicit_return` / `_INTEG_IMPLICIT`, generic over `csm_model_t`, with the algorithmic tangent from the implicit function theorem], [Large steps in one solve; a consistent tangent for Newton in the PDE solver], [@sec-implicit], [`5479975`],
+  [12-16], [fortnum is a hard dependency, pinned to a commit (`5107082`); used only in the class layer (integrators), never in `*_functions.f90`], [User decision; pre-1.0, single maintainer, so pinned; `class(*)` contexts are CPU-only (@ch-principles)], [@sec-implicit], [`5479975`],
+  [12-16], [Implicit return: flow direction at the end stress and the *start* state, $bold(m)(bold(sigma)_(n+1); bold(kappa)_n)$, used for both the stress return and the hardening], [Same plastic strain in both updates without internal variables as unknowns; differs from fully implicit at second order], [@sec-implicit], [`5479975`],
+  [12-16], [Implicit return Jacobian by finite differences (forward in the solver, central for the tangent); no second derivatives required from models], [Works for every model now; exact Jacobian (fortad) to follow and be checked against it], [@sec-implicit], [`5479975`],
+  [12-26], [State is an argument: `integrate_stress(model, sig, state, deps, method)`, `state` a flat array of `model%n_state()` numbers owned by the caller, started by `model%initial_state(state)`. The model holds parameters only and is `intent(in)` everywhere. `snapshot`, `restore`, `mcss_load_state`, `mcss_save_state` removed; `STATEV` is passed as it is], [User decision, for fortMPM: one model per material serves many particles (and threads), without loading and unloading. Results identical to the last digit in all integrators; time per call between 5% more and 20% less], [@sec-statev], [—],
+  [12-26], [fortnum comes from our fork, `CriticalSoilModels/fortnum`, without the line `openmp = "*"`], [LFortran does not support `!$omp declare target` (issue 18847); the fork is updated by merging upstream], [@sec-implicit], [—],
 )
 
 == Bugs <sec-bug-log>

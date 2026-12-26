@@ -31,16 +31,18 @@ module mod_integrate_stress
 
 contains
 
-   subroutine integrate_stress(model, sig, deps, method, iparams)
+   subroutine integrate_stress(model, sig, state, deps, method, iparams)
       !! Integrate the stress state by one increment using the named method.
       !!
       !! model   — concrete csm_model_t (provides yield_fn, flow_rule, etc.)
       !! sig     — stress vector [6], updated in place
+      !! state   — state variables [model%n_state()], updated in place; start from model%initial_state
       !! deps    — strain increment [6]
       !! method  — integration method name; use the INTEGRATION_* constants
       !! iparams — tolerances and step-size limits (optional; defaults used if absent)
-      class(csm_model_t),        intent(inout)        :: model
+      class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)
+      real(wp),                  intent(inout)        :: state(:)
       real(wp),                  intent(in)           :: deps(6)
       character(len=*),          intent(in)           :: method
       type(integrator_params_t), intent(in), optional :: iparams
@@ -48,13 +50,13 @@ contains
       select case(trim(method))
 
       case(INTEGRATION_EULER)
-         call euler_substep(model, sig, deps, iparams)
+         call euler_substep(model, sig, state, deps, iparams)
 
       case(INTEGRATION_CUTTING_PLANE)
-         call cutting_plane(model, sig, deps, iparams)
+         call cutting_plane(model, sig, state, deps, iparams)
 
       case(INTEGRATION_IMPLICIT)
-         call implicit_return(model, sig, deps, iparams)
+         call implicit_return(model, sig, state, deps, iparams)
 
       case default
          error stop "integrate_stress: unknown integration method"

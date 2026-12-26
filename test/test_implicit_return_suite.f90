@@ -14,6 +14,7 @@ module mod_test_implicit_return_suite
    use mod_csm_kinds,         only: wp
    use mod_mcss_types,        only: DEFAULT_AS_PARAMS
    use mod_mcss_model,        only: mcss_model_t
+   use mod_mcss_functions,    only: MCSS_NSTATEV
    use mod_implicit_return,   only: implicit_return
    use mod_integrate_stress,  only: integrate_stress, integrator_params_t, INTEGRATION_EULER, &
                                     INTEGRATION_IMPLICIT
@@ -21,6 +22,8 @@ module mod_test_implicit_return_suite
    implicit none
    private
    public :: collect_implicit_return_suite
+
+   integer, parameter :: I_EPS_P_EQ = 10   !! Accumulated plastic strain in the state array (MCSS_STATE_NAMES)
 
    real(wp), parameter :: PI         = 4.0_wp * atan(1.0_wp)
    real(wp), parameter :: DEG_TO_RAD = PI / 180.0_wp
@@ -64,7 +67,7 @@ contains
    ! ---------------------------------------------------------------------------
 
    function make_model() result(model)
-      !! MCSS at peak state, zero plastic strain.
+      !! MCSS parameters; model%initial_state gives the peak state, zero plastic strain.
       type(mcss_model_t) :: model
 
       model%params%G         = G_TEST
@@ -78,22 +81,17 @@ contains
       model%params%factor    = FACTOR
       model%params%as_params = DEFAULT_AS_PARAMS
 
-      model%state%c        = C_PEAK
-      model%state%phi      = PHI_PEAK
-      model%state%psi      = PSI_PEAK
-      model%state%eps_p    = 0.0_wp
-      model%state%eps_p_eq = 0.0_wp
-
       model%yield_tol    = FTOL
       model%max_substeps = 0
       model%dt_min       = 1.0e-9_wp
    end function make_model
 
-   subroutine load_to_yield(model, sig, path)
+   subroutine load_to_yield(model, sig, state, path)
       !! Strain along path from p = P0 (Euler) until plastic flow starts, then 10
       !! more increments: on the surface, slightly softened.
       type(mcss_model_t), intent(out) :: model
       real(wp),           intent(out) :: sig(6)
+      real(wp),           intent(out) :: state(MCSS_NSTATEV)
       real(wp),           intent(in)  :: path(6)
 
       type(integrator_params_t) :: iparams
@@ -102,11 +100,12 @@ contains
       model   = make_model()
       iparams = integrator_params_t(ftol=FTOL)
       sig     = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
-      do while (model%state%eps_p_eq <= 0.0_wp)
-         call integrate_stress(model, sig, STRAIN_INC * path, INTEGRATION_EULER, iparams)
+      call model%initial_state(state)
+      do while (state(I_EPS_P_EQ) <= 0.0_wp)
+         call integrate_stress(model, sig, state, STRAIN_INC * path, INTEGRATION_EULER, iparams)
       end do
       do k = 1, 10
-         call integrate_stress(model, sig, STRAIN_INC * path, INTEGRATION_EULER, iparams)
+         call integrate_stress(model, sig, state, STRAIN_INC * path, INTEGRATION_EULER, iparams)
       end do
    end subroutine load_to_yield
 
@@ -124,17 +123,18 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: sig0(6), sig(6), deps(6), stiff_alg(6,6)
+      real(wp) :: sig0(6), sig(6), state(MCSS_NSTATEV), deps(6), stiff_alg(6,6)
 
       model = make_model()
+      call model%initial_state(state)
       sig0  = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
       sig   = sig0
       deps  = 1.0e-6_wp * SHEAR
-      call implicit_return(model, sig, deps, integrator_params_t(ftol=FTOL), stiff_alg)
-      call check(error, maxval(abs(sig - sig0 - matmul(model%elastic_stiffness(), deps))) < 1.0e-12_wp, &
+      call implicit_return(model, sig, state, deps, integrator_params_t(ftol=FTOL), stiff_alg)
+      call check(error, maxval(abs(sig - sig0 - matmul(model%elastic_stiffness(state), deps))) < 1.0e-12_wp, &
                  .true., more="elastic step: sig /= sig0 + D_e deps")
       if (allocated(error)) return
-      call check(error, all(stiff_alg == model%elastic_stiffness()), .true., &
+      call check(error, all(stiff_alg == model%elastic_stiffness(state)), .true., &
                  more="elastic step: tangent /= D_e")
    end subroutine test_elastic
 
@@ -142,16 +142,16 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: sig(6), eps_p_eq0
+      real(wp) :: sig(6), state(MCSS_NSTATEV), eps_p_eq0
       character(len=120) :: msg
 
-      call load_to_yield(model, sig, SHEAR)
-      eps_p_eq0 = model%state%eps_p_eq
-      call implicit_return(model, sig, 10.0_wp * STRAIN_INC * MIXED, integrator_params_t(ftol=FTOL))
-      write(msg, '("|F| = ", es10.3)') abs(model%yield_fn(sig))
-      call check(error, abs(model%yield_fn(sig)) < FTOL, .true., more=trim(msg))
+      call load_to_yield(model, sig, state, SHEAR)
+      eps_p_eq0 = state(I_EPS_P_EQ)
+      call implicit_return(model, sig, state, 10.0_wp * STRAIN_INC * MIXED, integrator_params_t(ftol=FTOL))
+      write(msg, '("|F| = ", es10.3)') abs(model%yield_fn(sig, state))
+      call check(error, abs(model%yield_fn(sig, state)) < FTOL, .true., more=trim(msg))
       if (allocated(error)) return
-      call check(error, model%state%eps_p_eq > eps_p_eq0, .true., more="no plastic strain accumulated")
+      call check(error, state(I_EPS_P_EQ) > eps_p_eq0, .true., more="no plastic strain accumulated")
    end subroutine test_on_surface
 
    subroutine test_converges(error)
@@ -163,24 +163,24 @@ contains
       integer,  parameter :: N_STEPS(3) = [1, 10, 100]
       real(wp), parameter :: TOTAL      = 20.0_wp * STRAIN_INC
       real(wp), parameter :: MIN_DROP   = 5.0_wp
-      type(mcss_model_t)        :: model0, model
+      type(mcss_model_t)        :: model
       type(integrator_params_t) :: iparams
-      real(wp) :: sig0(6), sig(6), sig_ref(6), err(3)
+      real(wp) :: sig0(6), sig(6), sig_ref(6), state0(MCSS_NSTATEV), state(MCSS_NSTATEV), err(3)
       character(len=200) :: msg
       integer :: i, k
 
-      call load_to_yield(model0, sig0, SHEAR)
+      call load_to_yield(model, sig0, state0, SHEAR)
 
       iparams = integrator_params_t(ftol=FTOL, stol=1.0e-8_wp)
-      model   = model0
+      state   = state0
       sig_ref = sig0
-      call integrate_stress(model, sig_ref, TOTAL * MIXED, INTEGRATION_EULER, iparams)
+      call integrate_stress(model, sig_ref, state, TOTAL * MIXED, INTEGRATION_EULER, iparams)
 
       do i = 1, size(N_STEPS)
-         model = model0
+         state = state0
          sig   = sig0
          do k = 1, N_STEPS(i)
-            call integrate_stress(model, sig, TOTAL * MIXED / N_STEPS(i), INTEGRATION_IMPLICIT, iparams)
+            call integrate_stress(model, sig, state, TOTAL * MIXED / N_STEPS(i), INTEGRATION_IMPLICIT, iparams)
          end do
          err(i) = norm2(sig - sig_ref) / norm2(sig_ref)
       end do
@@ -197,30 +197,31 @@ contains
 
       real(wp), parameter :: H_FD   = 1.0e-7_wp   !! Strain perturbation [-]
       real(wp), parameter :: FD_TOL = 1.0e-5_wp   !! Relative to max |D_alg| [-]
-      type(mcss_model_t)        :: model0, model
+      type(mcss_model_t)        :: model
       type(integrator_params_t) :: iparams
       real(wp) :: sig0(6), sig(6), sig_p(6), sig_m(6), deps(6), dp(6)
+      real(wp) :: state0(MCSS_NSTATEV), state(MCSS_NSTATEV)
       real(wp) :: stiff_alg(6,6), stiff_fd(6,6)
       character(len=120) :: msg
       integer :: j
 
-      call load_to_yield(model0, sig0, path)
+      call load_to_yield(model, sig0, state0, path)
       iparams = integrator_params_t(ftol=FTOL)
       deps    = STRAIN_INC * direction
 
-      model = model0
+      state = state0
       sig   = sig0
-      call implicit_return(model, sig, deps, iparams, stiff_alg)
+      call implicit_return(model, sig, state, deps, iparams, stiff_alg)
 
       do j = 1, 6
          dp    = 0.0_wp
          dp(j) = H_FD
-         model = model0
+         state = state0
          sig_p = sig0
-         call implicit_return(model, sig_p, deps + dp, iparams)
-         model = model0
+         call implicit_return(model, sig_p, state, deps + dp, iparams)
+         state = state0
          sig_m = sig0
-         call implicit_return(model, sig_m, deps - dp, iparams)
+         call implicit_return(model, sig_m, state, deps - dp, iparams)
          stiff_fd(:, j) = (sig_p - sig_m) / (2.0_wp * H_FD)
       end do
 
@@ -252,18 +253,18 @@ contains
       real(wp), parameter :: H_STEPS(3) = [1.0e-5_wp, 1.0e-6_wp, 1.0e-7_wp]
       real(wp), parameter :: LIMIT_TOL  = 1.0e-3_wp   !! Relative, at the smallest step [-]
       real(wp), parameter :: MIN_DROP   = 10.0_wp     !! err(1e-5) / err(1e-7) [-]
-      type(mcss_model_t) :: model0, model
-      real(wp) :: sig0(6), sig(6), stiff_alg(6,6), stiff_ep(6,6), err(3)
+      type(mcss_model_t) :: model
+      real(wp) :: sig0(6), sig(6), state0(MCSS_NSTATEV), state(MCSS_NSTATEV), stiff_alg(6,6), stiff_ep(6,6), err(3)
       character(len=160) :: msg
       integer :: k
 
-      call load_to_yield(model0, sig0, SHEAR)
-      call model0%elastoplastic_tangent(sig0, FTOL, stiff_ep)
+      call load_to_yield(model, sig0, state0, SHEAR)
+      call model%elastoplastic_tangent(sig0, state0, FTOL, stiff_ep)
 
       do k = 1, size(H_STEPS)
-         model = model0
+         state = state0
          sig   = sig0
-         call implicit_return(model, sig, H_STEPS(k) * SHEAR, integrator_params_t(ftol=FTOL), stiff_alg)
+         call implicit_return(model, sig, state, H_STEPS(k) * SHEAR, integrator_params_t(ftol=FTOL), stiff_alg)
          err(k) = relative_error(stiff_alg, stiff_ep)
       end do
       write(msg, '("relative |D_alg - D_ep| for |deps| = 1e-5, 1e-6, 1e-7: ", 3es10.2)') err

@@ -14,22 +14,23 @@ module mod_linear_elastic_model
    use mod_csm_model,    only: csm_model_t, STATE_NAME_LEN
    use mod_le_types,     only: le_params_t, le_state_t
    use mod_le_functions, only: le_yield_fn, le_flow_rule, le_plastic_potential, &
-                                le_update_hardening, le_elastic_stiffness, le_check_params
+                                le_elastic_stiffness, le_check_params
    implicit none
    private
    public :: linear_elastic_model_t, linear_elastic_model, le_from_props
 
+   type(le_state_t), parameter :: NO_STATE = le_state_t()   !! For the (params, state, ...) signatures
+
    type, extends(csm_model_t) :: linear_elastic_model_t
       type(le_params_t) :: params
-      type(le_state_t)  :: state
    contains
       procedure :: yield_fn          => le_yield_fn_method
       procedure :: flow_rule         => le_flow_rule_method
       procedure :: plastic_potential => le_plastic_potential_method
       procedure :: update_hardening  => le_update_hardening_method
       procedure :: elastic_stiffness => le_elastic_stiffness_method
-      procedure :: snapshot           => le_snapshot
-      procedure :: restore            => le_restore
+      procedure :: n_state            => le_n_state
+      procedure :: initial_state      => le_initial_state
       procedure :: hardening_modulus  => le_hardening_modulus
       procedure :: state_names        => le_state_names
    end type linear_elastic_model_t
@@ -59,67 +60,67 @@ contains
 
    ! --- Thin wrappers around pure functions ---
 
-   function le_yield_fn_method(self, sig) result(F)
+   function le_yield_fn_method(self, sig, state) result(F)
       class(linear_elastic_model_t), intent(in) :: self
-      real(wp), intent(in) :: sig(6)
+      real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: F
-      F = le_yield_fn(self%params, self%state, sig)
+      F = le_yield_fn(self%params, NO_STATE, sig)
    end function le_yield_fn_method
 
-   function le_flow_rule_method(self, sig) result(dF_by_dsig)
+   function le_flow_rule_method(self, sig, state) result(dF_by_dsig)
       class(linear_elastic_model_t), intent(in) :: self
-      real(wp), intent(in) :: sig(6)
+      real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dF_by_dsig(6)
-      dF_by_dsig = le_flow_rule(self%params, self%state, sig)
+      dF_by_dsig = le_flow_rule(self%params, NO_STATE, sig)
    end function le_flow_rule_method
 
-   function le_plastic_potential_method(self, sig) result(dG_by_dsig)
+   function le_plastic_potential_method(self, sig, state) result(dG_by_dsig)
       class(linear_elastic_model_t), intent(in) :: self
-      real(wp), intent(in) :: sig(6)
+      real(wp), intent(in) :: sig(6), state(:)
       real(wp) :: dG_by_dsig(6)
-      dG_by_dsig = le_plastic_potential(self%params, self%state, sig)
+      dG_by_dsig = le_plastic_potential(self%params, NO_STATE, sig)
    end function le_plastic_potential_method
 
-   subroutine le_update_hardening_method(self, deps_p)
-      class(linear_elastic_model_t), intent(inout) :: self
-      real(wp), intent(in) :: deps_p(6)
-      call le_update_hardening(self%params, self%state, deps_p)
+   subroutine le_update_hardening_method(self, state, deps_p)
+      !! Nothing hardens: there is no state.
+      class(linear_elastic_model_t), intent(in) :: self
+      real(wp), intent(inout) :: state(:)
+      real(wp), intent(in)    :: deps_p(6)
    end subroutine le_update_hardening_method
 
-   function le_elastic_stiffness_method(self) result(stiff_e)
+   function le_elastic_stiffness_method(self, state) result(stiff_e)
       class(linear_elastic_model_t), intent(in) :: self
+      real(wp), intent(in) :: state(:)
       real(wp) :: stiff_e(6,6)
-      stiff_e = le_elastic_stiffness(self%params, self%state)
+      stiff_e = le_elastic_stiffness(self%params, NO_STATE)
    end function le_elastic_stiffness_method
 
-   ! --- OOP-only: snapshot/restore for the generic CPU integrator ---
-
-   function le_hardening_modulus(self, sig, dg_by_dsig) result(H)
+   function le_hardening_modulus(self, sig, state, dg_by_dsig) result(H)
       !! Perfectly plastic — yield surface never moves, H = 0.
       class(linear_elastic_model_t), intent(in) :: self
-      real(wp), intent(in) :: sig(6), dg_by_dsig(6)
+      real(wp), intent(in) :: sig(6), state(:), dg_by_dsig(6)
       real(wp) :: H
       H = 0.0_wp
    end function le_hardening_modulus
 
-   subroutine le_snapshot(self, saved)
-      !! No state to save — allocates an empty array for the integrator
+   pure function le_n_state(self) result(n)
+      class(linear_elastic_model_t), intent(in) :: self
+      integer :: n
+      n = 0
+   end function le_n_state
+
+   subroutine le_initial_state(self, state)
+      !! No state: nothing to set.
       class(linear_elastic_model_t), intent(in)  :: self
-      real(wp), allocatable,         intent(out) :: saved(:)
-      allocate(saved(0))
-   end subroutine le_snapshot
+      real(wp),                      intent(out) :: state(:)
+      state = 0.0_wp
+   end subroutine le_initial_state
 
    function le_state_names(self) result(names)
-      !! No state: an empty list, matching the empty snapshot.
+      !! No state: an empty list.
       class(linear_elastic_model_t), intent(in) :: self
       character(len=STATE_NAME_LEN), allocatable :: names(:)
       allocate(names(0))
    end function le_state_names
-
-   subroutine le_restore(self, saved)
-      !! No state to restore — no-op
-      class(linear_elastic_model_t), intent(inout) :: self
-      real(wp),                      intent(in)    :: saved(:)
-   end subroutine le_restore
 
 end module mod_linear_elastic_model

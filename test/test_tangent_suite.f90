@@ -13,13 +13,15 @@ module mod_test_tangent_suite
    use mod_linear_elastic_model, only: linear_elastic_model_t, le_from_props
    use mod_mcss_types,           only: DEFAULT_AS_PARAMS
    use mod_mcss_model,           only: mcss_model_t
-   use mod_mcss_functions,       only: mcss_continuum_tangent
+   use mod_mcss_functions,       only: mcss_continuum_tangent, mcss_state_from_statev, MCSS_NSTATEV
    use mod_integrate_stress,     only: integrate_stress, integrator_params_t, INTEGRATION_EULER, &
                                        INTEGRATION_CUTTING_PLANE
    use testdrive,                only: new_unittest, unittest_type, error_type, check
    implicit none
    private
    public :: collect_tangent_suite
+
+   integer, parameter :: I_EPS_P_EQ = 10   !! Accumulated plastic strain in the state array (MCSS_STATE_NAMES)
 
    real(wp), parameter :: PI         = 4.0_wp * atan(1.0_wp)
    real(wp), parameter :: DEG_TO_RAD = PI / 180.0_wp
@@ -72,7 +74,7 @@ contains
    end function elastic_stiffness
 
    function make_model() result(model)
-      !! MCSS at peak state, zero plastic strain.
+      !! MCSS parameters; model%initial_state gives the peak state, zero plastic strain.
       type(mcss_model_t) :: model
 
       model%params%G         = G_TEST
@@ -86,23 +88,18 @@ contains
       model%params%factor    = FACTOR
       model%params%as_params = DEFAULT_AS_PARAMS
 
-      model%state%c        = C_PEAK
-      model%state%phi      = PHI_PEAK
-      model%state%psi      = PSI_PEAK
-      model%state%eps_p    = 0.0_wp
-      model%state%eps_p_eq = 0.0_wp
-
       model%yield_tol    = FTOL
       model%max_substeps = 0
       model%dt_min       = 1.0e-9_wp
    end function make_model
 
-   subroutine shear_to_yield(model, sig, path)
+   subroutine shear_to_yield(model, sig, state, path)
       !! Strain along path (default simple shear) from p = P0 until plastic flow
       !! starts, then 10 more increments: the stress is on the surface and the state
       !! has softened a little.
       type(mcss_model_t), intent(out) :: model
       real(wp),           intent(out) :: sig(6)
+      real(wp),           intent(out) :: state(MCSS_NSTATEV)
       real(wp), optional, intent(in)  :: path(6)   !! Strain direction [-]
 
       real(wp) :: deps_inc(6)
@@ -114,11 +111,12 @@ contains
       model   = make_model()
       iparams = integrator_params_t(ftol=FTOL)
       sig     = [P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp]
-      do while (model%state%eps_p_eq <= 0.0_wp)
-         call integrate_stress(model, sig, deps_inc, INTEGRATION_EULER, iparams)
+      call model%initial_state(state)
+      do while (state(I_EPS_P_EQ) <= 0.0_wp)
+         call integrate_stress(model, sig, state, deps_inc, INTEGRATION_EULER, iparams)
       end do
       do k = 1, 10
-         call integrate_stress(model, sig, deps_inc, INTEGRATION_EULER, iparams)
+         call integrate_stress(model, sig, state, deps_inc, INTEGRATION_EULER, iparams)
       end do
    end subroutine shear_to_yield
 
@@ -192,11 +190,11 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(linear_elastic_model_t) :: model
-      real(wp) :: stiff_ep(6,6)
+      real(wp) :: state(0), stiff_ep(6,6)
 
       model = le_from_props([G_TEST, NU_TEST])
-      call model%elastoplastic_tangent([P0, P0, P0, 10.0_wp, 0.0_wp, 0.0_wp], FTOL, stiff_ep)
-      call check(error, all(stiff_ep == model%elastic_stiffness()), .true., &
+      call model%elastoplastic_tangent([P0, P0, P0, 10.0_wp, 0.0_wp, 0.0_wp], state, FTOL, stiff_ep)
+      call check(error, all(stiff_ep == model%elastic_stiffness(state)), .true., &
                  more="linear elastic: tangent /= D_e")
    end subroutine test_linear_elastic
 
@@ -204,11 +202,12 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: stiff_ep(6,6)
+      real(wp) :: state(MCSS_NSTATEV), stiff_ep(6,6)
 
       model = make_model()
-      call model%elastoplastic_tangent([P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp], FTOL, stiff_ep)
-      call check(error, all(stiff_ep == model%elastic_stiffness()), .true., &
+      call model%initial_state(state)
+      call model%elastoplastic_tangent([P0, P0, P0, 0.0_wp, 0.0_wp, 0.0_wp], state, FTOL, stiff_ep)
+      call check(error, all(stiff_ep == model%elastic_stiffness(state)), .true., &
                  more="isotropic state inside the surface: tangent /= D_e")
    end subroutine test_mcss_elastic
 
@@ -224,7 +223,8 @@ contains
       real(wp), parameter :: FD_TOL     = 1.0e-4_wp   !! Relative error at h = 1e-7 [-]
       real(wp), parameter :: FD_DROP    = 10.0_wp     !! Required err(1e-5) / err(1e-7) [-]
       real(wp) :: dirs(6,2), d(6), sig0(6), sig(6), stiff_ep(6,6), pred(6), err(3)
-      type(mcss_model_t)        :: model0, model
+      real(wp) :: state0(MCSS_NSTATEV), state(MCSS_NSTATEV)
+      type(mcss_model_t)        :: model
       type(integrator_params_t) :: iparams
       character(len=200) :: msg
       integer :: i, k
@@ -237,20 +237,20 @@ contains
       end if
       iparams   = integrator_params_t(ftol=FTOL)
 
-      call shear_to_yield(model0, sig0, path)
-      call model0%elastoplastic_tangent(sig0, FTOL, stiff_ep)
+      call shear_to_yield(model, sig0, state0, path)
+      call model%elastoplastic_tangent(sig0, state0, FTOL, stiff_ep)
 
       do i = 1, 2
          d = dirs(:,i)
          ! Precondition: d loads the surface
-         call check(error, dot_product(model0%flow_rule(sig0), matmul(model0%elastic_stiffness(), d)) &
+         call check(error, dot_product(model%flow_rule(sig0, state0), matmul(model%elastic_stiffness(state0), d)) &
                     > 0.0_wp, .true., more=method//": test direction does not load the surface")
          if (allocated(error)) return
 
          do k = 1, size(H_STEPS)
-            model = model0
+            state = state0
             sig   = sig0
-            call integrate_stress(model, sig, H_STEPS(k) * d, method, iparams)
+            call integrate_stress(model, sig, state, H_STEPS(k) * d, method, iparams)
             pred   = matmul(stiff_ep, H_STEPS(k) * d)
             err(k) = norm2(sig - sig0 - pred) / norm2(pred)
          end do
@@ -281,16 +281,16 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: sig(6), stiff_method(6,6), stiff_pure(6,6)
+      real(wp) :: sig(6), state(MCSS_NSTATEV), stiff_method(6,6), stiff_pure(6,6)
       logical  :: is_singular
 
-      call shear_to_yield(model, sig)
-      call model%elastoplastic_tangent(sig, FTOL, stiff_method)
-      call mcss_continuum_tangent(model%params, model%state, sig, stiff_pure, is_singular)
+      call shear_to_yield(model, sig, state)
+      call model%elastoplastic_tangent(sig, state, FTOL, stiff_method)
+      call mcss_continuum_tangent(model%params, mcss_state_from_statev(state), sig, stiff_pure, is_singular)
       call check(error, .not. is_singular .and. all(stiff_pure == stiff_method), .true., &
                  more="mcss_continuum_tangent /= elastoplastic_tangent")
       if (allocated(error)) return
-      call check(error, any(stiff_method /= model%elastic_stiffness()), .true., &
+      call check(error, any(stiff_method /= model%elastic_stiffness(state)), .true., &
                  more="on the surface: tangent is still D_e")
    end subroutine test_mcss_pure
 
@@ -300,18 +300,18 @@ contains
       type(error_type), allocatable, intent(out) :: error
 
       type(mcss_model_t) :: model
-      real(wp) :: sig(6), stiff_ep(6,6), m_vec(6)
+      real(wp) :: sig(6), state(MCSS_NSTATEV), stiff_ep(6,6), m_vec(6)
 
-      call shear_to_yield(model, sig)
+      call shear_to_yield(model, sig, state)
       model%params%factor = 1.0e8_wp
-      m_vec = model%plastic_potential(sig)
-      call check(error, model%hardening_modulus(sig, m_vec) &
-                 > dot_product(model%flow_rule(sig), matmul(model%elastic_stiffness(), m_vec)), &
+      m_vec = model%plastic_potential(sig, state)
+      call check(error, model%hardening_modulus(sig, state, m_vec) &
+                 > dot_product(model%flow_rule(sig, state), matmul(model%elastic_stiffness(state), m_vec)), &
                  .true., more="precondition: H not above n.De.m")
       if (allocated(error)) return
 
-      call model%elastoplastic_tangent(sig, FTOL, stiff_ep)
-      call check(error, all(stiff_ep == model%elastic_stiffness()), .true., &
+      call model%elastoplastic_tangent(sig, state, FTOL, stiff_ep)
+      call check(error, all(stiff_ep == model%elastic_stiffness(state)), .true., &
                  more="steep softening: tangent /= D_e")
    end subroutine test_mcss_steep
 

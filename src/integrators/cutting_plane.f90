@@ -25,9 +25,10 @@ module mod_cutting_plane
 
 contains
 
-   subroutine cutting_plane(model, sig, deps, iparams)
-      class(csm_model_t),        intent(inout)        :: model
+   subroutine cutting_plane(model, sig, state, deps, iparams)
+      class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)    ! updated in place
+      real(wp),                  intent(inout)        :: state(:)  ! state variables, updated in place
       real(wp),                  intent(in)           :: deps(6)   ! strain increment (internal convention)
       type(integrator_params_t), intent(in), optional :: iparams
 
@@ -46,10 +47,10 @@ contains
       ! -----------------------------------------------------------------------
       ! Elastic predictor; an elastic step ends here
       ! -----------------------------------------------------------------------
-      stiff_e = model%elastic_stiffness()
+      stiff_e = model%elastic_stiffness(state)
       sig     = sig + matmul(stiff_e, deps)
 
-      F = model%yield_fn(sig)
+      F = model%yield_fn(sig, state)
       if (F < p%ftol) return
 
       ! -----------------------------------------------------------------------
@@ -57,10 +58,10 @@ contains
       ! -----------------------------------------------------------------------
       do iter = 1, p%max_return_iters
          ! Elastic moduli at the current iterate (Ortiz & Simo allow them to vary)
-         stiff_e = model%elastic_stiffness()
-         n_vec   = model%flow_rule(sig)
-         m_vec   = model%plastic_potential(sig)
-         H       = model%hardening_modulus(sig, m_vec)
+         stiff_e = model%elastic_stiffness(state)
+         n_vec   = model%flow_rule(sig, state)
+         m_vec   = model%plastic_potential(sig, state)
+         H       = model%hardening_modulus(sig, state, m_vec)
 
          De_m        = matmul(stiff_e, m_vec)
          denominator = dot_product(n_vec, De_m) - H
@@ -83,9 +84,9 @@ contains
          end if
 
          sig = sig - dlambda * De_m
-         call model%update_hardening(dlambda * m_vec)
+         call model%update_hardening(state, dlambda * m_vec)
 
-         F = model%yield_fn(sig)
+         F = model%yield_fn(sig, state)
          if (abs(F) < p%ftol) return
       end do
 
