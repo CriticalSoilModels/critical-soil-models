@@ -32,9 +32,11 @@ module critical_soil_models
    use mod_csm_tangent,          only: continuum_tangent, TANGENT_SINGULAR_TOL
 
    ! Stress integration
-   use mod_integrate_stress,     only: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
+   use mod_integrate_stress,     only: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
+                                       INTEGRATION_IMPLICIT
    use mod_euler_substep,        only: euler_substep
    use mod_cutting_plane,        only: cutting_plane
+   use mod_implicit_return,      only: implicit_return
    use mod_integrator_params,    only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                        DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH, &
                                        DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS, &
@@ -75,8 +77,8 @@ module critical_soil_models
    public :: continuum_tangent, TANGENT_SINGULAR_TOL
 
    ! Stress integration
-   public :: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
-   public :: euler_substep, cutting_plane
+   public :: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT
+   public :: euler_substep, cutting_plane, implicit_return
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    public :: DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH
    public :: DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS, DEFAULT_MAX_RETURN_ITERS

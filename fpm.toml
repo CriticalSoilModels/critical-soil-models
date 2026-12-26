@@ -17,6 +17,9 @@ stdlib = { git = "https://github.com/fortran-lang/stdlib", branch = "stdlib-fpm"
 # stdlib = {path = "../../stdlib"}
 # Invariants, Voigt helpers, elastic conversions, and the wp kind (moved there 2026-09-30)
 csm-tensors = { path = "../csm-tensors" }
+# Nonlinear solve and tangent products for the implicit return (src/integrators/implicit_return.f90).
+# Pinned: pre-1.0, single maintainer, API still moving (review: ~/Documents/lazy_fortran_review.md)
+fortnum = { git = "https://github.com/lazy-fortran/fortnum.git", rev = "5107082fae3229e700be4af10d4699bd09c93ffd" }
 # fortplot = { git = "https://github.com/krystophny/fortplot" }
 
 # LFortran does not reallocate allocatable arrays on assignment by default

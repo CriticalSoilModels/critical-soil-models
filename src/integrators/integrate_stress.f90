@@ -8,21 +8,26 @@
 ! Named constants (use these — do not write bare string literals):
 !   INTEGRATION_EULER       = "euler"
 !   INTEGRATION_CUTTING_PLANE = "cutting_plane"  (cutting-plane return, Ortiz & Simo 1986)
+!   INTEGRATION_IMPLICIT    = "implicit"     (backward Euler return, fortnum solver;
+!                                             call implicit_return directly for its
+!                                             algorithmic tangent)
 
 module mod_integrate_stress
    use mod_csm_kinds,     only: wp
    use mod_csm_model,     only: csm_model_t
    use mod_euler_substep,     only: euler_substep
    use mod_cutting_plane,     only: cutting_plane
+   use mod_implicit_return,   only: implicit_return
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    implicit none
    private
    public :: integrate_stress
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
-   public :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
+   public :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT
 
    character(len=*), parameter :: INTEGRATION_EULER      = "euler"
    character(len=*), parameter :: INTEGRATION_CUTTING_PLANE = "cutting_plane"
+   character(len=*), parameter :: INTEGRATION_IMPLICIT      = "implicit"
 
 contains
 
@@ -47,6 +52,9 @@ contains
 
       case(INTEGRATION_CUTTING_PLANE)
          call cutting_plane(model, sig, deps, iparams)
+
+      case(INTEGRATION_IMPLICIT)
+         call implicit_return(model, sig, deps, iparams)
 
       case default
          error stop "integrate_stress: unknown integration method"

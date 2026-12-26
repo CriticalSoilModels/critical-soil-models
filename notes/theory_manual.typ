@@ -384,6 +384,68 @@ per Gauss point per increment in a real analysis (open).
 The generic implementation follows the legacy MCSS structure (which matches the paper) without these
 defects; they are logged in @sec-bug-log.
 
+== Implicit return #tested <sec-implicit>
+
+#code("src/integrators/implicit_return.f90") (implemented 2026-12-16), selected by `_INTEG_IMPLICIT` in CMNAME
+or `INTEGRATION_IMPLICIT`; called directly, `implicit_return(model, sig, deps, iparams, stiff_alg)` also returns the
+algorithmic tangent. Generic: it uses only the deferred procedures of `csm_model_t`. The nonlinear solve
+and the tangent products come from fortnum (pinned git dependency, `fpm.toml`).
+
+=== Residual
+
+From the elastic trial stress $bold(sigma)^"tr" = bold(sigma)_n + bold(D)^e Delta bold(epsilon)$ (line 81; elastic if $F(bold(sigma)^"tr") < "ftol"$, line 84), the
+unknowns are $bold(sigma)$ (the end stress) and $Delta lambda$:
+$ bold(m) &= partial G \/ partial bold(sigma) (bold(sigma); bold(kappa)_n) quad arrow.l #code("line 155") \
+  bold(kappa) &= bold(kappa)_n "advanced by" Delta bold(epsilon)^p = Delta lambda thin bold(m) quad arrow.l #code("line 156") \
+  bold(R)_sigma &= bold(sigma) - bold(sigma)^"tr" + Delta lambda thin bold(D)^e bold(m) = bold(0) quad arrow.l #code("line 157") \
+  R_F &= F(bold(sigma); bold(kappa)) = 0 quad arrow.l #code("line 158") $ <impl-res>
+Backward Euler in $bold(sigma)$ and $bold(kappa)$; the flow direction is evaluated at the end stress but the *start* state $bold(kappa)_n$.
+That choice makes the plastic strain that returns the stress and the one that drives the hardening the same
+vector without adding the internal variables as unknowns (which `csm_model_t` does not expose; `snapshot`
+could, at the cost of model-specific scaling). Fully implicit in $bold(kappa)$ would take $bold(m)(bold(sigma); bold(kappa))$; the difference is
+$O(Delta lambda thin Delta bold(kappa) thin partial bold(m) \/ partial bold(kappa))$, second order in the increment for MCSS ($psi$ softens).
+
+*Scaling.* Solved in $bold(x) = [bold(sigma) \/ s, thin Delta lambda thin d \/ s]$ with residual $[bold(R)_sigma \/ s, thin R_F \/ s]$, $s = max(max_i |sigma_i^"tr"|, 1 "kPa")$ and
+$d = max_(i j) |D^e_(i j)|$ (lines 94, 106), so all seven unknowns and residuals are $O(1)$ and the solver's absolute
+tolerance is $"ftol" \/ s$.
+
+*Solver.* fortnum `multiroot_hybrids` (line 108): Powell's hybrid method as in MINPACK `hybrd` (dogleg trust
+region, forward-difference Jacobian, Broyden updates); success only when $||bold(R)||_infinity <= "ftol" \/ s$. Start from the
+first cutting-plane step $Delta lambda_0 = F^"tr" \/ (bold(n) dot bold(D)^e bold(m) - H)$ (zero if that denominator is not positive, line 103). No
+model supplies second derivatives: the Jacobian is by finite differences. Failure (iteration cap
+`max_return_iters` or stagnation) is `error stop` with the residual norm, as for the other integrators; a
+negative $Delta lambda$ at the root also stops (line 116).
+
+=== Algorithmic tangent
+
+$bold(R)(bold(x), Delta bold(epsilon)) = bold(0)$ at the root, so by the implicit function theorem
+$ (d bold(x)) / (d Delta bold(epsilon)) = - bold(J)_x^(-1) (partial bold(R)) / (partial Delta bold(epsilon)), quad (partial bold(R)_sigma) / (partial Delta bold(epsilon)) = - bold(D)^e \/ s, quad (partial R_F) / (partial Delta bold(epsilon)) = bold(0), quad bold(D)^"alg" = s (d bold(x)_(1:6)) / (d Delta bold(epsilon)) $
+(lines 181, 188), without differentiating the iterations: fortnum `multiroot_jvp`, one solve per strain
+component (line 186). $bold(J)_x$ is re-evaluated by central differences at the root, step $epsilon_"mach"^(1\/3) max(|x_j|, 1)$ (line 202),
+error $O(h^2)$. Non-symmetric for $psi != phi$, like $bold(D)^"ep"$.
+
+=== Verification
+
+#code("test/test_implicit_return_suite.f90") (7 tests) and two public-API tests; all pass (gfortran 12.2).
+Numbers from a probe with the suite's material (MCSS, $p_0 = -100$ kPa, yielded in simple shear then 10
+more increments of $10^(-4)$):
+#table(
+  columns: (1fr, auto),
+  table.header([*Check*], [*Result*]),
+  [$bold(D)^"alg"$ vs central differences of the step ($h = 10^(-7)$), simple shear / mixed / triaxial corner ($theta = 30 degree$)], [$2.2 times 10^(-9)$ / $3.8 times 10^(-9)$ / $5.1 times 10^(-7)$ (test: $< 10^(-5)$)],
+  [$||bold(D)^"alg" - bold(D)^"ep"|| \/ ||bold(D)^"ep"||$ for $|Delta bold(epsilon)| = 10^(-5), 10^(-6), 10^(-7)$], [$4.9 times 10^(-4)$, $4.9 times 10^(-5)$, $4.9 times 10^(-6)$: $O(|Delta bold(epsilon)|)$],
+  [Mixed path $20 times 10^(-4)$ in $N = 1, 10, 100$ steps vs Euler ($"stol" = 10^(-8)$)], [$4.9 times 10^(-3)$, $5.7 times 10^(-4)$, $5.8 times 10^(-5)$: first order],
+  [One step of $2 times 10^(-2)$ (10× the path above)], [Implicit converges in one solve ($epsilon_q^p = 1.054 times 10^(-2)$); Euler with $"stol" = 10^(-8)$ exceeds `max_substeps`],
+  [Cost per plastic step ($10^(-4)$, mixed)], [Implicit 26 µs, with tangent 68 µs; Euler substepping 17 µs],
+)
+
+=== Open
+
+- Exact Jacobian instead of finite differences: a pure MCSS residual differentiated by fortad (forward
+  vector mode, 7 directions), checked against this finite-difference version.
+- UMAT: `DDSDDE` is still $bold(D)^e$ (bug log 09-27); `stiff_alg` is available but needs `UNSYMM` for $psi != phi$.
+- Behaviour under softening steeper than the elastic response (the Euler bug of 10-02) not yet probed.
+
 == Design note: shared return step (not adopted) <sec-design-shared>
 
 Drift correction and the cutting-plane return perform the same core step,
@@ -1050,6 +1112,10 @@ the decision or fixes the bug. Details stay in the section referenced.
   [10-02], [PROPS/STATEV conversions are pure functions on plain data in `mcss_functions.f90` (`mcss_params_from_props`, `mcss_iparams_from_props`, `mcss_state_from_statev`, `mcss_statev_from_state`, `mcss_set_params`, `mcss_props_names`, `mcss_initial_statev`; layouts documented there); `mcss_from_props`, `mcss_load_state`, `mcss_save_state`, `snapshot`, `restore` wrap them; all exported], [Every helper has a pure functional form and an OOP wrapper, so the GPU path needs no class layer (@ch-principles); one place for the index layout], [@sec-statev], [`74b183b`],
   [10-02], [One-step initialisation: `mcss_model(...)` (OOP) and `mcss_params` + `mcss_initial_state` (pure) from labelled inputs; `mcss_check_params` validates, `mcss_model` stops on a bad value; virgin state only; no integrator settings as inputs; `linear_elastic_model(G, nu)` + `le_check_params`], [Enter every parameter once; the state follows from the parameters, so `STATEV = 0` cannot happen on this path. Pre-softened starts not needed (user, 2026-10-02). Name `mcss_model`, not an overloaded `mcss_model_t(...)` constructor], [@sec-mcss-init], [`74b183b`],
   [10-01], [Plane stress removed (supersedes "deferred", 09-27): `enforce_plane_stress` deleted from `umat_mcss`; `PROBLEM_PLANE_STRESS` and its `inflate`/`deflate`/`deflate_stiffness` cases deleted from csm-tensors; `problem_type` stops on NDI = 2, NSHR = 1], [Rarely needed in geotechnical analysis; the only implementation was wrong (integrated twice) and `deflate_stiffness` did not condense $sigma_33 = 0$], [—], [`0e7e5ad`, csm-tensors `1d18c36`],
+  [12-16], [Implicit (backward Euler) return `implicit_return` / `_INTEG_IMPLICIT`, generic over `csm_model_t`, with the algorithmic tangent from the implicit function theorem], [Large steps in one solve; a consistent tangent for Newton in the PDE solver], [@sec-implicit], [—],
+  [12-16], [fortnum is a hard dependency, pinned to a commit (`5107082`); used only in the class layer (integrators), never in `*_functions.f90`], [User decision; pre-1.0, single maintainer, so pinned; `class(*)` contexts are CPU-only (@ch-principles)], [@sec-implicit], [—],
+  [12-16], [Implicit return: flow direction at the end stress and the *start* state, $bold(m)(bold(sigma)_(n+1); bold(kappa)_n)$, used for both the stress return and the hardening], [Same plastic strain in both updates without internal variables as unknowns; differs from fully implicit at second order], [@sec-implicit], [—],
+  [12-16], [Implicit return Jacobian by finite differences (forward in the solver, central for the tangent); no second derivatives required from models], [Works for every model now; exact Jacobian (fortad) to follow and be checked against it], [@sec-implicit], [—],
 )
 
 == Bugs <sec-bug-log>
@@ -1075,7 +1141,7 @@ Status: *fixed*, *open*, *deferred*, or *legacy* (in reference code only; record
   [09-27], [`umat_mcss`], [DDSDDE is the elastic stiffness, not a consistent tangent (slow implicit convergence)], [open (`elastoplastic_tangent` available, @sec-tangent; UMAT not switched: needs `UNSYMM` for $psi != phi$)], [—],
   [10-01], [element-driver + continuum tangent], [MCSS drained triaxial at 200 kPa fails at the snap-back (increment 166) with $bold(D)^"ep"$ for both integrators; passes with $bold(D)^e$. Post-peak Newton bimodal (3 or 35--45 iterations)], [open], [—],
   [10-02], [`umat_mcss` (#code("umat_mcss.f90:71"))], [`STATEV` is used as given: with the solver's default `STATEV = 0` ($c = phi = psi = 0$) the first shear increment returns NaN stress and state (probe, 3D, $gamma = 10^(-4)$ from $p = -100$ kPa). The user must initialise `STATEV(1:3)` to the peak values in radians; nothing checks it. Legacy initialised them on the first increment. Helper added 10-02: `mcss_initial_statev` (the UMAT still does not initialise)], [open], [—],
-  [10-02], [`euler_step` (#code("euler_substep.f90:158")) + `correct_drift`], [No guard on $bold(n) dot bold(D)^e bold(m) - H <= 0$: with softening steeper than the elastic response, $d lambda < 0$ is clamped to 0 and the normal drift correction projects the stress back, so the stress stays on the *peak* surface with $epsilon_q^p = 0$ and no softening, silently (probe: `factor` $= 10^6$, $H = 1.5 times 10^7$ vs $1.2 times 10^4$; after 200 shear increments $c = c_p$, $|F| = 2 times 10^(-11)$). A zero denominator divides by zero. The cutting plane `error stop`s on the same condition], [open], [—],
+  [10-02], [`euler_step` (#code("euler_substep.f90:158")) + `correct_drift`], [No guard on $bold(n) dot bold(D)^e bold(m) - H <= 0$: with softening steeper than the elastic response, $d lambda < 0$ is clamped to 0 and the normal drift correction projects the stress back, so the stress stays on the *peak* surface with $epsilon_q^p = 0$ and no softening, silently (probe: `factor` $= 10^6$, $H = 1.5 times 10^7$ vs $1.2 times 10^4$; after 200 shear increments $c = c_p$, $|F| = 2 times 10^(-11)$). A zero denominator divides by zero. The cutting plane `error stop`s on the same condition. Also reached with a realistic `factor` $= 300$ (csm-testing `tangent_sensitivity`, drained triaxial at 200 kPa, peak 10 kPa / $30 degree$ / $10 degree$ to residual 2 kPa / $20 degree$ / $0 degree$): $q$ stays at the peak 431.4 kPa to 10% axial strain with $epsilon_q^p = 0$, with either Newton tangent], [open], [—],
   [10-02], [`mcss_as_params_from_props` (#code("mcss_functions.f90:314"))], [Each of `PROPS(13:18)` (was `14:19` before departure 7) is overridden independently: setting $theta_T$ alone keeps $A_1 dots B_2$ derived for $29.5 degree$, so $K$ jumps at $theta_T$ (probe, $phi = 30 degree$, $theta_T = 25 degree$: inner $K = 0.784$, outer $1.048$). `PROPS(13)` is in radians while `PROPS(5:8)` are in degrees. `mcss_set_params` takes the six constants together (`as_params`), which avoids this when PROPS is built with it. See the open item on deriving $A_1 dots B_2$], [open], [—],
   [10-02], [`mcss_params_from_props`, `mcss_iparams_from_props` (#code("mcss_functions.f90:289"), line 307)], [No validation of `PROPS` (indices after departure 7): `PROPS(10)` $= 0$ (yield tolerance) ends the first plastic increment with `error stop` in Pegasus (probe); `PROPS(12)` $= 0$ is not defaulted; `NPROPS < 12` reads out of bounds. `PROPS(11)` $= 0$ is the only defaulted entry. A legacy-layout deck (13 entries) is not detected and is read shifted by one. `mcss_check_params` (@sec-mcss-init) checks the material parameters but is not yet called from `mcss_from_props`], [open], [—],
   [10-02], [`euler_substep` error estimate (#code("euler_substep.f90:106"))], [Relative error uses the stress only; the internal variables ($c, phi, psi$ through $epsilon_q^p$) are not in the estimate, whereas Sloan et al. (2001) take the larger of the stress and hardening-parameter errors. Under fast softening the state error is uncontrolled (not measured)], [open (accuracy)], [—],

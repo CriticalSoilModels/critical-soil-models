@@ -5,6 +5,7 @@
 module mod_euler_substep
    use mod_csm_kinds, only: wp
    use mod_csm_model, only: csm_model_t
+   use mod_csm_tangent, only: TANGENT_SINGULAR_TOL
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                     DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH, &
                                     DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS
@@ -143,7 +144,7 @@ contains
 
       real(wp) :: dF_by_dsig(6), dg_plas_by_dsig(6), dlambda
       real(wp) :: stiff_e_dG(6), dF_stiff_e(6)
-      real(wp) :: H, denominator
+      real(wp) :: H, n_De_m, denominator
 
       dF_by_dsig      = model%flow_rule(sig)
       dg_plas_by_dsig = model%plastic_potential(sig)
@@ -151,13 +152,21 @@ contains
       ! Hardening modulus from consistency condition:
       !   dlambda = (n·De·dε) / (n·De·m - H)
       ! H > 0 for softening, H < 0 for hardening, H = 0 for perfectly plastic.
+      ! dlambda is clamped to >= 0 only when n·De·m - H > 0, where dlambda < 0
+      ! means elastic unloading. With softening steeper than the elastic response
+      ! (n·De·m - H < 0) a loading increment gives dlambda < 0, the stress-drop
+      ! branch of the snap-back, and the state still softens.
       H = model%hardening_modulus(sig, dg_plas_by_dsig)
 
       stiff_e_dG  = matmul(stiff_e, dg_plas_by_dsig)
       dF_stiff_e  = matmul(dF_by_dsig, stiff_e)
-      denominator = dot_product(dF_stiff_e, dg_plas_by_dsig) - H
+      n_De_m      = dot_product(dF_stiff_e, dg_plas_by_dsig)
+      denominator = n_De_m - H
+      if (abs(denominator) <= TANGENT_SINGULAR_TOL * abs(n_De_m)) then
+         error stop "euler_step: n.De.m - H is zero (softening as steep as the elastic response)"
+      end if
       dlambda     = dot_product(dF_stiff_e, deps_sub) / denominator
-      dlambda     = max(dlambda, 0.0_wp)
+      if (denominator > 0.0_wp) dlambda = max(dlambda, 0.0_wp)
 
       deps_p = dlambda * dg_plas_by_dsig
       dsig   = matmul(stiff_e, deps_sub - deps_p)

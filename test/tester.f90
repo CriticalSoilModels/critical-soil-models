@@ -15,6 +15,7 @@ program tester
     use mod_test_umat_suite, only: collect_umat_suite
     use mod_test_bingham_suite, only: collect_bingham_suite
     use mod_test_tangent_suite, only: collect_tangent_suite
+    use mod_test_implicit_return_suite, only: collect_implicit_return_suite
     implicit none
     integer :: stat, is
     
@@ -38,7 +39,8 @@ program tester
       new_testsuite("test_public_api", collect_public_api_suite), &
       new_testsuite("test_umat", collect_umat_suite), &
       new_testsuite("test_bingham", collect_bingham_suite), &
-      new_testsuite("test_tangent", collect_tangent_suite) &
+      new_testsuite("test_tangent", collect_tangent_suite), &
+      new_testsuite("test_implicit_return", collect_implicit_return_suite) &
       ]
     ! Make the output colorful
     call init_color_output(.True.)
