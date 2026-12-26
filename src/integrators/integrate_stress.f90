@@ -8,41 +8,37 @@
 ! Named constants (use these — do not write bare string literals):
 !   INTEGRATION_EULER       = "euler"
 !   INTEGRATION_CUTTING_PLANE = "cutting_plane"  (cutting-plane return, Ortiz & Simo 1986)
-!   INTEGRATION_IMPLICIT    = "implicit"     (backward Euler return, fortnum solver;
-!                                             call implicit_return directly for its
-!                                             algorithmic tangent)
+!
+! A backward Euler return (implicit_return) is on the git branch implicit-return: its solver is not pure.
 !
 ! A failed increment (no convergence, NaN, ...) leaves stress and state as they were. With the status argument
 ! the caller gets a code (CSM_OK = 0; status_message gives the text); without it the program stops.
 !
-! Not pure: it logs a warning for the cutting plane, and the implicit method uses fortnum's solver,
-! which is not pure. Inside do concurrent call euler_substep or cutting_plane directly; both are pure.
+! Pure, with everything it calls, so it may be used inside do concurrent. It cannot print or log: what the
+! caller may want to know comes back in status and n_reversed.
 
 module mod_integrate_stress
    use mod_csm_kinds,     only: wp
    use mod_csm_model,     only: csm_model_t
    use mod_euler_substep,     only: euler_substep
    use mod_cutting_plane,     only: cutting_plane
-   use mod_implicit_return,   only: implicit_return
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    use mod_integrator_status, only: status_message, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, &
-                                    CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION, CSM_NOT_FINITE, CSM_NO_TANGENT
-   use stdlib_logger,         only: global_logger
+                                    CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION, CSM_NOT_FINITE
    implicit none
    private
    public :: integrate_stress
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
-   public :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT
+   public :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE
    public :: status_message, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, CSM_SOFTENING_TOO_STEEP
-   public :: CSM_NO_INTERSECTION, CSM_NOT_FINITE, CSM_NO_TANGENT
+   public :: CSM_NO_INTERSECTION, CSM_NOT_FINITE
 
    character(len=*), parameter :: INTEGRATION_EULER      = "euler"
    character(len=*), parameter :: INTEGRATION_CUTTING_PLANE = "cutting_plane"
-   character(len=*), parameter :: INTEGRATION_IMPLICIT      = "implicit"
 
 contains
 
-   subroutine integrate_stress(model, sig, state, deps, method, iparams, status)
+   pure subroutine integrate_stress(model, sig, state, deps, method, iparams, status, n_reversed)
       !! Integrate the stress state by one increment using the named method.
       !!
       !! model   — concrete csm_model_t (provides yield_fn, flow_rule, etc.)
@@ -52,6 +48,8 @@ contains
       !! method  — integration method name; use the INTEGRATION_* constants
       !! iparams — tolerances and step-size limits (optional; defaults used if absent)
       !! status  — CSM_OK or the reason the increment failed (optional; if absent, a failure stops the program)
+      !! n_reversed — cutting plane: iterations with a negative plastic multiplier, a sign that the step is too
+      !!           large; 0 for the other methods (optional)
       class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)
       real(wp),                  intent(inout)        :: state(:)
@@ -59,9 +57,9 @@ contains
       character(len=*),          intent(in)           :: method
       type(integrator_params_t), intent(in), optional :: iparams
       integer,                   intent(out), optional :: status
+      integer,                   intent(out), optional :: n_reversed
 
-      character(len=80) :: msg
-      integer :: n_reversed
+      if (present(n_reversed)) n_reversed = 0
 
       select case(trim(method))
 
@@ -70,13 +68,6 @@ contains
 
       case(INTEGRATION_CUTTING_PLANE)
          call cutting_plane(model, sig, state, deps, iparams, n_reversed, status)
-         if (n_reversed > 0) then
-            write(msg, '("negative plastic multiplier in ", i0, " iteration(s)")') n_reversed
-            call global_logger%log_warning(trim(msg), module="mod_integrate_stress", procedure="cutting_plane")
-         end if
-
-      case(INTEGRATION_IMPLICIT)
-         call implicit_return(model, sig, state, deps, iparams, status=status)
 
       case default
          ! A mistake in the calling program, not a failed increment

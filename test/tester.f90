@@ -13,7 +13,6 @@ program tester
     use mod_test_umat_suite, only: collect_umat_suite
     use mod_test_bingham_suite, only: collect_bingham_suite
     use mod_test_tangent_suite, only: collect_tangent_suite
-    use mod_test_implicit_return_suite, only: collect_implicit_return_suite
     use mod_test_capi_suite, only: collect_capi_suite
     use mod_test_norsand_suite, only: collect_norsand_suite
     use mod_test_abbo_sloan_presets_suite, only: collect_abbo_sloan_presets_suite
@@ -42,7 +41,6 @@ program tester
       new_testsuite("test_umat", collect_umat_suite), &
       new_testsuite("test_bingham", collect_bingham_suite), &
       new_testsuite("test_tangent", collect_tangent_suite), &
-      new_testsuite("test_implicit_return", collect_implicit_return_suite), &
       new_testsuite("test_capi", collect_capi_suite), &
       new_testsuite("test_norsand", collect_norsand_suite), &
       new_testsuite("test_abbo_sloan_presets", collect_abbo_sloan_presets_suite), &

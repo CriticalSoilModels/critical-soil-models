@@ -24,7 +24,7 @@ Geotechnical engineers spend too much time reimplementing and debugging constitu
 
 ### Mohr-Coulomb Strain Softening (MCSS)
 - Associative or non-associative MC model with exponential softening of cohesion and friction angle from peak to residual
-- Derivatives checked by finite differences; Euler, cutting-plane and implicit integrators
+- Derivatives checked by finite differences; Euler and cutting-plane integrators
 - C interface for use from other languages (`src/capi/`)
 
 ### Mohr-Coulomb with Strain Rate (MCSR)

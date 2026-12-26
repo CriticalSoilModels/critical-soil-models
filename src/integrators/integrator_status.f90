@@ -13,7 +13,7 @@ module mod_integrator_status
    private
 
    public :: CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION
-   public :: CSM_NOT_FINITE, CSM_NO_TANGENT
+   public :: CSM_NOT_FINITE
    public :: status_message, finish_increment
 
    integer, parameter :: CSM_OK                  = 0
@@ -22,7 +22,6 @@ module mod_integrator_status
    integer, parameter :: CSM_SOFTENING_TOO_STEEP = 3   !! softening as steep as the elastic response, or steeper
    integer, parameter :: CSM_NO_INTERSECTION     = 4   !! Euler: point where the step reaches the surface not found
    integer, parameter :: CSM_NOT_FINITE          = 5   !! NaN or infinite stress or state
-   integer, parameter :: CSM_NO_TANGENT          = 6   !! implicit: algorithmic tangent not found
 
 contains
 
@@ -44,8 +43,6 @@ contains
          message = "did not find where the step reaches the yield surface"
       case (CSM_NOT_FINITE)
          message = "the stress or state is NaN or infinite"
-      case (CSM_NO_TANGENT)
-         message = "could not compute the algorithmic tangent"
       case default
          message = "unknown status code"
       end select

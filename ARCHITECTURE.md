@@ -388,9 +388,11 @@ library `csm-tensors` (`../csm-tensors`), an fpm dependency. They moved there on
 their tests and unchanged module names, so `use` statements here did not change.
 `element-driver` and `fumat` use the same library, so each quantity is defined once.
 
-Every deferred procedure of `csm_model_t` is `pure`, and so are `euler_substep` and `cutting_plane`: a new model must
-declare its methods `pure` too. `integrate_stress` is not pure, because it logs warnings and the implicit method calls
-`fortnum`.
+Every deferred procedure of `csm_model_t` is `pure`, and so are `integrate_stress` and all the integrators: a new model or
+integrator must be `pure` too, so that solvers can call `integrate_stress` inside `do concurrent`. No logging there: return
+the information instead.
+
+The implicit (backward Euler) integrator is on the branch `implicit-return`, because its solver (`fortnum`) is not pure.
 
 Do not add soil-model-specific logic to `csm-tensors`. It stays pure tensor/mechanics math;
 yield functions and anything model-specific stay here.

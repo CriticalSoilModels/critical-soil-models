@@ -3,9 +3,9 @@
 
 module mod_test_integrator_status_suite
    use critical_soil_models, only: wp, mcss_model_t, mcss_model, integrate_stress, euler_substep, cutting_plane, &
-                                   implicit_return, integrator_params_t, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
-                                   INTEGRATION_IMPLICIT, status_message, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, &
-                                   CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION, CSM_NOT_FINITE, CSM_NO_TANGENT
+                                   integrator_params_t, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
+                                   status_message, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, &
+                                   CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION, CSM_NOT_FINITE
    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
    use testdrive, only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -60,8 +60,7 @@ contains
 
    subroutine test_ok(error)
       type(error_type), allocatable, intent(out) :: error
-      character(len=13), parameter :: METHODS(3) = [character(len=13) :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
-                                                    INTEGRATION_IMPLICIT]
+      character(len=13), parameter :: METHODS(2) = [character(len=13) :: INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE]
       type(mcss_model_t) :: model
       real(wp) :: sig(6), sig_ref(6), state(N_STATE), state_ref(N_STATE)
       integer  :: i, status
@@ -86,8 +85,6 @@ contains
    subroutine test_failures(error)
       type(error_type), allocatable, intent(out) :: error
       type(mcss_model_t) :: model, steep
-      real(wp) :: sig(6), state(N_STATE), state_start(N_STATE), stiff(6,6)
-      integer  :: status
 
       model = make_model(factor=100.0_wp)
       steep = make_model(factor=1.0e4_wp)
@@ -106,18 +103,6 @@ contains
       if (allocated(error)) return
       call check_failure(error, steep, INTEGRATION_CUTTING_PLANE, integrator_params_t(), SHEAR, &
                          CSM_SOFTENING_TOO_STEEP, "cutting plane, steep softening")
-      if (allocated(error)) return
-      call check_failure(error, model, INTEGRATION_IMPLICIT, integrator_params_t(max_return_iters=1), SHEAR, &
-                         CSM_NO_RETURN, "implicit, one iteration")
-      if (allocated(error)) return
-
-      ! Called directly, with its tangent
-      sig = SIG_START
-      call model%initial_state(state)
-      state_start = state
-      call implicit_return(model, sig, state, SHEAR, integrator_params_t(max_return_iters=1), stiff, status)
-      call check(error, status == CSM_NO_RETURN .and. all(stiff == 0.0_wp) .and. all(sig == SIG_START) .and. &
-                        all(state == state_start), .true., more="implicit with tangent")
    end subroutine test_failures
 
    subroutine test_nan(error)
@@ -136,9 +121,6 @@ contains
       if (allocated(error)) return
       call integrate_stress(model, sig, state, deps, INTEGRATION_CUTTING_PLANE, status=status)
       call check(error, status /= CSM_OK .and. all(sig == SIG_START), .true., more="cutting plane")
-      if (allocated(error)) return
-      call integrate_stress(model, sig, state, deps, INTEGRATION_IMPLICIT, status=status)
-      call check(error, status /= CSM_OK .and. all(sig == SIG_START), .true., more="implicit")
    end subroutine test_nan
 
    subroutine test_mixed(error)
@@ -177,7 +159,7 @@ contains
       type(error_type), allocatable, intent(out) :: error
       integer :: i, j
 
-      do i = CSM_OK, CSM_NO_TANGENT
+      do i = CSM_OK, CSM_NOT_FINITE
          call check(error, status_message(i) /= "unknown status code", .true., more="a code has no message")
          if (allocated(error)) return
          do j = CSM_OK, i - 1

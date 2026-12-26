@@ -10,7 +10,7 @@ module mod_test_norsand_suite
    use mod_norsand_model,     only: norsand_model_t, norsand_from_props
    use mod_norsand_functions, only: NORSAND_NSTATEV
    use mod_integrate_stress,  only: integrate_stress, integrator_params_t, INTEGRATION_EULER, &
-                                    INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT
+                                    INTEGRATION_CUTTING_PLANE
    use mod_stress_invariants, only: calc_sig_inv
    use mod_fd_checks,         only: fd_flow_rule, fd_hardening_modulus
    use testdrive,             only: new_unittest, unittest_type, error_type, check
@@ -185,11 +185,11 @@ contains
       type(error_type), allocatable, intent(out) :: error
       type(norsand_model_t) :: model
       real(wp) :: state(NS), sig(6), sig_ref(6), err(2)
-      character(len=16)  :: method(2)
+      character(len=16)  :: method(1)
       character(len=160) :: msg
       integer  :: i, k
 
-      method = [character(len=16) :: INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT]
+      method = [character(len=16) :: INTEGRATION_CUTTING_PLANE]
       model  = make_model(0.70_wp)
       call model%initial_state(state)
       sig_ref = ISO
@@ -197,7 +197,7 @@ contains
       call check(error, maxval(abs(state(I_EPS_P:))) > 1.0e-3_wp, .true., more="path is not plastic")
       if (allocated(error)) return
 
-      do i = 1, 2
+      do i = 1, size(method)
          do k = 1, 2
             call model%initial_state(state)
             sig = ISO

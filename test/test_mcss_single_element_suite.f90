@@ -16,8 +16,6 @@ module mod_test_mcss_single_element_suite
    use mod_integrate_stress,  only: integrate_stress, integrator_params_t, INTEGRATION_EULER, &
                                     INTEGRATION_CUTTING_PLANE
    use mod_strain_invariants, only: calc_eps_vol_inv, calc_dev_strain, calc_eps_q_inv
-   use mod_euler_substep,     only: euler_substep
-   use mod_cutting_plane,     only: cutting_plane
    use ieee_arithmetic,       only: ieee_is_finite
    use testdrive,             only: new_unittest, unittest_type, error_type, check
    implicit none
@@ -446,8 +444,8 @@ contains
       state_cp = state_eu
 
       do concurrent (i = 1:N_POINTS)
-         call euler_substep(model, sig_eu(:, i), state_eu(:, i), deps(:, i))
-         call cutting_plane(model, sig_cp(:, i), state_cp(:, i), deps(:, i))
+         call integrate_stress(model, sig_eu(:, i), state_eu(:, i), deps(:, i), INTEGRATION_EULER)
+         call integrate_stress(model, sig_cp(:, i), state_cp(:, i), deps(:, i), INTEGRATION_CUTTING_PLANE)
       end do
 
       call check(error, state_eu(I_EPS_P_EQ, 1) == 0.0_wp .and. state_eu(I_EPS_P_EQ, N_POINTS) > 0.0_wp, .true., &

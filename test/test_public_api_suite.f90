@@ -6,7 +6,6 @@ module mod_test_public_api_suite
                                    mcss_initial_statev, linear_elastic_model_t, le_from_props, &
                                    integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                    integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
-                                   INTEGRATION_IMPLICIT, implicit_return, &
                                    to_internal, from_internal, ANURA3D_ORDER, &
                                    bingham_params_t, bingham_from_props, bingham_update, &
                                    continuum_tangent, csm_model_t, STATE_NAME_LEN, MCSS_STATE_NAMES, &
@@ -35,8 +34,6 @@ contains
       testsuite = [ &
          new_unittest("MCSS via PROPS/STATEV, Euler",         test_mcss_euler),         &
          new_unittest("MCSS via PROPS/STATEV, cutting plane", test_mcss_cutting_plane), &
-         new_unittest("MCSS via PROPS/STATEV, implicit",      test_mcss_implicit),      &
-         new_unittest("implicit_return returns a tangent",    test_implicit_tangent),   &
          new_unittest("linear elastic via le_from_props",     test_linear_elastic),     &
          new_unittest("Voigt reorder: Anura3D round trip",    test_voigt_reorder),      &
          new_unittest("Bingham via bingham_update",           test_bingham),            &
@@ -93,26 +90,6 @@ contains
       type(error_type), allocatable, intent(out) :: error
       call shear_mcss(error, INTEGRATION_CUTTING_PLANE)
    end subroutine test_mcss_cutting_plane
-
-   subroutine test_mcss_implicit(error)
-      type(error_type), allocatable, intent(out) :: error
-      call shear_mcss(error, INTEGRATION_IMPLICIT)
-   end subroutine test_mcss_implicit
-
-   subroutine test_implicit_tangent(error)
-      !! An elastic step of implicit_return returns the stress D_e deps and tangent D_e.
-      type(error_type), allocatable, intent(out) :: error
-
-      type(linear_elastic_model_t) :: model
-      real(wp) :: sig(6), no_state(0), stiff_alg(6,6)
-
-      model = le_from_props([10000.0_wp, 0.25_wp])
-      sig   = 0.0_wp
-      call implicit_return(model, sig, no_state, [0.0_wp, 0.0_wp, 0.0_wp, 1.0e-4_wp, 0.0_wp, 0.0_wp], &
-                           DEFAULT_INTEGRATOR_PARAMS, stiff_alg)
-      call check(error, abs(sig(4) - 1.0_wp) < 1.0e-10_wp .and. all(stiff_alg == model%elastic_stiffness(no_state)), &
-                 .true., more="implicit_return: elastic step")
-   end subroutine test_implicit_tangent
 
    subroutine test_linear_elastic(error)
       !! deps = [0,0,0,g,0,0] => dsig_12 = G*g

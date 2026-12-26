@@ -50,7 +50,6 @@ or impractical. This shapes every layer. Recorded here 2026-09-30, from #code("A
 
 *CPU-only constructs in the current integrators* (acceptable on the research path; the flat GPU
 integrators must replace them):
-- `stdlib_logger` warnings in the cutting plane (@sec-cp-negative): I/O.
 - Failure (@sec-status): the explicit integrators return a status code, but still `error stop` when called without the `status` argument. A returned status is the GPU form,
   which also fits returning `PNEWDT < 1` to the solver.
 
@@ -305,7 +304,6 @@ Every integrator has an optional last argument `status`, a plain integer. The co
   [3], [`CSM_SOFTENING_TOO_STEEP`], [Euler: $bold(n) dot bold(D)^e bold(m) - H = 0$; cutting plane: $<= 0$],
   [4], [`CSM_NO_INTERSECTION`], [Euler: Pegasus did not converge],
   [5], [`CSM_NOT_FINITE`], [NaN or infinite stress or state],
-  [6], [`CSM_NO_TANGENT`], [implicit: algorithmic tangent not found],
 )
 
 - On failure stress and state go back to their values at the start of the increment.
@@ -357,7 +355,7 @@ paper states consistency is restored at a quadratic rate (Fig. 2). Only first de
 
 *Decision (2026-09-30):* do not stop. The iteration continues; `update_hardening` with $Delta lambda < 0$ still
 *accumulates* damage ($epsilon_q^p$ grows by $|Delta lambda| thin epsilon_q ("dev" bold(m))$), on the reasoning that later iterations may
-reverse the overshoot. The increment is logged through the stdlib logger, by `integrate_stress` since 2026-12-26 so that `cutting_plane` is pure. Originally, for each iteration:
+reverse the overshoot. The increment is logged through the stdlib logger, by `integrate_stress` for part of 2026-12-26. Now nothing is logged: `integrate_stress` and `cutting_plane` return the count in the optional argument `n_reversed`, so that both are pure. Originally, for each iteration:
 ```
 WARN: negative plastic multiplier: iteration 2, dlambda = -2.1892E-09, F = -2.3131E-05
 ```
@@ -405,67 +403,20 @@ per Gauss point per increment in a real analysis (open).
 The generic implementation follows the legacy MCSS structure (which matches the paper) without these
 defects; they are logged in @sec-bug-log.
 
-== Implicit return #tested <sec-implicit>
+== Implicit return: on the branch `implicit-return` <sec-implicit>
 
-#code("src/integrators/implicit_return.f90") (implemented 2026-12-16), selected by `_INTEG_IMPLICIT` in CMNAME
-or `INTEGRATION_IMPLICIT`; called directly, `implicit_return(model, sig, deps, iparams, stiff_alg)` also returns the
-algorithmic tangent. Generic: it uses only the deferred procedures of `csm_model_t`. The nonlinear solve
-and the tangent products come from fortnum (pinned git dependency, `fpm.toml`).
+Removed from `main` on 2026-12-26 (user). `integrate_stress` must be pure all the way down for `do concurrent`, and the
+implicit method calls fortnum's solver, which is not pure. `main` no longer depends on fortnum.
 
-=== Residual
-
-From the elastic trial stress $bold(sigma)^"tr" = bold(sigma)_n + bold(D)^e Delta bold(epsilon)$ (line 83; elastic if $F(bold(sigma)^"tr") < "ftol"$, line 86), the
-unknowns are $bold(sigma)$ (the end stress) and $Delta lambda$:
-$ bold(m) &= partial G \/ partial bold(sigma) (bold(sigma); bold(kappa)_n) quad arrow.l #code("line 158") \
-  bold(kappa) &= bold(kappa)_n "advanced by" Delta bold(epsilon)^p = Delta lambda thin bold(m) quad arrow.l #code("line 159") \
-  bold(R)_sigma &= bold(sigma) - bold(sigma)^"tr" + Delta lambda thin bold(D)^e bold(m) = bold(0) quad arrow.l #code("line 160") \
-  R_F &= F(bold(sigma); bold(kappa)) = 0 quad arrow.l #code("line 161") $ <impl-res>
-Backward Euler in $bold(sigma)$ and $bold(kappa)$; the flow direction is evaluated at the end stress but the *start* state $bold(kappa)_n$.
-That choice makes the plastic strain that returns the stress and the one that drives the hardening the same
-vector without adding the internal variables as unknowns (possible with the state array,
-at the cost of model-specific scaling). Fully implicit in $bold(kappa)$ would take $bold(m)(bold(sigma); bold(kappa))$; the difference is
-$O(Delta lambda thin Delta bold(kappa) thin partial bold(m) \/ partial bold(kappa))$, second order in the increment for MCSS ($psi$ softens).
-
-*Scaling.* Solved in $bold(x) = [bold(sigma) \/ s, thin Delta lambda thin d \/ s]$ with residual $[bold(R)_sigma \/ s, thin R_F \/ s]$, $s = max(max_i |sigma_i^"tr"|, 1 "kPa")$ and
-$d = max_(i j) |D^e_(i j)|$ (lines 97, 109), so all seven unknowns and residuals are $O(1)$ and the solver's absolute
-tolerance is $"ftol" \/ s$.
-
-*Solver.* fortnum `multiroot_hybrids` (line 111): Powell's hybrid method as in MINPACK `hybrd` (dogleg trust
-region, forward-difference Jacobian, Broyden updates); success only when $||bold(R)||_infinity <= "ftol" \/ s$. Start from the
-first cutting-plane step $Delta lambda_0 = F^"tr" \/ (bold(n) dot bold(D)^e bold(m) - H)$ (zero if that denominator is not positive, line 106). No
-model supplies second derivatives: the Jacobian is by finite differences. Failure (iteration cap
-`max_return_iters` or stagnation) fails the increment, as for the other integrators; a
-negative $Delta lambda$ at the root also does (@sec-status).
-
-=== Algorithmic tangent
-
-$bold(R)(bold(x), Delta bold(epsilon)) = bold(0)$ at the root, so by the implicit function theorem
-$ (d bold(x)) / (d Delta bold(epsilon)) = - bold(J)_x^(-1) (partial bold(R)) / (partial Delta bold(epsilon)), quad (partial bold(R)_sigma) / (partial Delta bold(epsilon)) = - bold(D)^e \/ s, quad (partial R_F) / (partial Delta bold(epsilon)) = bold(0), quad bold(D)^"alg" = s (d bold(x)_(1:6)) / (d Delta bold(epsilon)) $
-(lines 184, 191), without differentiating the iterations: fortnum `multiroot_jvp`, one solve per strain
-component (line 189). $bold(J)_x$ is re-evaluated by central differences at the root, step $epsilon_"mach"^(1\/3) max(|x_j|, 1)$ (line 205),
-error $O(h^2)$. Non-symmetric for $psi != phi$, like $bold(D)^"ep"$.
-
-=== Verification
-
-#code("test/test_implicit_return_suite.f90") (7 tests) and two public-API tests; all pass (gfortran 12.2).
-Numbers from a probe with the suite's material (MCSS, $p_0 = -100$ kPa, yielded in simple shear then 10
-more increments of $10^(-4)$):
-#table(
-  columns: (1fr, auto),
-  table.header([*Check*], [*Result*]),
-  [$bold(D)^"alg"$ vs central differences of the step ($h = 10^(-7)$), simple shear / mixed / triaxial corner ($theta = 30 degree$)], [$2.2 times 10^(-9)$ / $3.8 times 10^(-9)$ / $5.1 times 10^(-7)$ (test: $< 10^(-5)$)],
-  [$||bold(D)^"alg" - bold(D)^"ep"|| \/ ||bold(D)^"ep"||$ for $|Delta bold(epsilon)| = 10^(-5), 10^(-6), 10^(-7)$], [$4.9 times 10^(-4)$, $4.9 times 10^(-5)$, $4.9 times 10^(-6)$: $O(|Delta bold(epsilon)|)$],
-  [Mixed path $20 times 10^(-4)$ in $N = 1, 10, 100$ steps vs Euler ($"stol" = 10^(-8)$)], [$4.9 times 10^(-3)$, $5.7 times 10^(-4)$, $5.8 times 10^(-5)$: first order],
-  [One step of $2 times 10^(-2)$ (10× the path above)], [Implicit converges in one solve ($epsilon_q^p = 1.054 times 10^(-2)$); Euler with $"stol" = 10^(-8)$ exceeds `max_substeps`],
-  [Cost per plastic step ($10^(-4)$, mixed)], [Implicit 26 µs, with tangent 68 µs; Euler substepping 17 µs],
-)
-
-=== Open
-
-- Exact Jacobian instead of finite differences: a pure MCSS residual differentiated by fortad (forward
-  vector mode, 7 directions), checked against this finite-difference version.
-- UMAT: `DDSDDE` is still $bold(D)^e$ (bug log 09-27); `stiff_alg` is available but needs `UNSYMM` for $psi != phi$.
-- Behaviour under softening steeper than the elastic response (the Euler bug of 10-02) not yet probed.
+- *Where:* branch `implicit-return`, at `4eba208`, the last commit of `main` with it. It has `src/integrators/implicit_return.f90`, its 7
+  tests, and this section in full: residual, scaling, solver and algorithmic tangent.
+- *What it is:* backward Euler return for any `csm_model_t`, with the algorithmic tangent from the implicit function theorem.
+  Jacobian by finite differences.
+- *State:* tested. Agreed with Euler at first order; tangent within $5 times 10^(-7)$ of central differences; took a strain of
+  $2 times 10^(-2)$ in one step, where a tightly controlled Euler ran out of substeps. Cost per plastic step 26 µs, against 17 µs for Euler.
+- *When it is needed:* an implicit solver, which needs its tangent. The explicit MPM does not.
+- *To bring it back:* replace fortnum's solver with a pure Newton solve of the $7 times 7$ system, then restore the files and
+  `INTEGRATION_IMPLICIT`. The model methods it calls are pure already. Merging the branch as it is would make `integrate_stress` impure again.
 
 == Design note: shared return step (not adopted) <sec-design-shared>
 
@@ -1202,6 +1153,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [12-26], [Model procedures, `euler_substep` and `cutting_plane` are `pure`; `integrate_stress` is not (log, and fortnum's solver in the implicit method)], [Side effects are caught by the compiler; the integrators can run in `do concurrent`], [@sec-cp-negative], [—],
   [12-26], [Integrators return an optional integer `status`; a failed increment is undone; without `status` it is still an `error stop` (extends 09-27)], [A solver must be able to go on, or stop cleanly, when one of its points fails; integers can be set in parallel loops], [@sec-status], [—],
   [12-26], [Empirical correlations in `src/utils/correlations.f90`, first $K_0 = 1 - sin phi'$ (`k0_jaky`, degrees). They move to their own package if the number grows large; until then the file uses only `wp`, and no model uses it], [User decision; needed to start a soil column at rest], [—], [—],
+  [12-26], [`integrate_stress` is `pure`. The implicit return and fortnum moved to the branch `implicit-return`; the cutting-plane warning became the optional output `n_reversed`], [User decision: one `do concurrent` loop over the particles, whatever the method], [@sec-implicit, @sec-cp-negative], [—],
 )
 
 == Bugs <sec-bug-log>

@@ -18,12 +18,6 @@ stdlib = { git = "https://github.com/fortran-lang/stdlib", branch = "stdlib-fpm"
 # Invariants, Voigt helpers, elastic conversions, and the wp kind (moved there 2026-09-30)
 # Pinned; to update, push csm-tensors and change rev. To work on both at once, use { path = "../csm-tensors" }.
 csm-tensors = { git = "https://github.com/CriticalSoilModels/csm-tensors.git", rev = "ad014b8cb1427893b3748867f50de339f1d62c3f" }
-# Nonlinear solve and tangent products for the implicit return (src/integrators/implicit_return.f90).
-# Pinned: pre-1.0, single maintainer, API still moving (review: ~/Documents/lazy_fortran_review.md)
-# Our fork: upstream e278cf1 without its `openmp = "*"` and the `!$omp declare target` lines in src, which LFortran
-# cannot build yet (lfortran issue 18847).
-# To update: in ../fortnum, merge upstream/main into main, push, then change rev here.
-fortnum = { git = "https://github.com/CriticalSoilModels/fortnum.git", rev = "635a012f7310054862c05496fa4f987af0a11011" }
 
 # LFortran does not reallocate allocatable arrays on assignment by default
 # (standard F2003 behaviour). gfortran does, and rejects this flag, so it is
