@@ -351,10 +351,13 @@ src/
 │   │   ├── mcss_functions.f90
 │   │   └── umat_mcss.f90
 │   ├── mohr_coulomb_sr/
+│   │   ├── mcsr_types.f90
 │   │   ├── mcsr_model.f90
 │   │   ├── mcsr_functions.f90
 │   │   └── umat_mcsr.f90
 │   └── norsand/
+│       ├── norsand_types.f90
+│       ├── norsand_functions.f90
 │       ├── norsand_model.f90
 │       └── umat_norsand.f90
 │

@@ -57,6 +57,15 @@ module critical_soil_models
                                        MCSS_NPROPS, MCSS_NSTATEV, &
                                        mcss_params, mcss_initial_state, mcss_check_params
 
+   ! NorSand and Mohr-Coulomb with strain-rate effects (MCSR). Neither is complete: see the
+   ! headers of their *_functions.f90. MCSR needs model%update_rate before each integrate_stress.
+   use mod_norsand_model,        only: norsand_model_t, norsand_from_props
+   use mod_norsand_types,        only: norsand_params_t, norsand_state_t, NORSAND_STATE_NAMES
+   use mod_norsand_functions,    only: NORSAND_NPROPS, NORSAND_NSTATEV
+   use mod_mcsr_model,           only: mcsr_model_t, mcsr_from_props
+   use mod_mcsr_types,           only: mcsr_params_t, mcsr_state_t, MCSR_STATE_NAMES
+   use mod_mcsr_functions,       only: MCSR_NPROPS, MCSR_NSTATEV
+
    ! Bingham viscoplastic fluid: a direct stress update on plain data (no class layer)
    use mod_bingham_types,        only: bingham_params_t
    use mod_bingham_functions,    only: bingham_from_props, bingham_update
@@ -93,6 +102,12 @@ module critical_soil_models
    public :: MCSS_NPROPS, MCSS_NSTATEV
    public :: mcss_params, mcss_initial_state, mcss_check_params
    public :: mcss_params_t, mcss_state_t, abbo_sloan_params_t, DEFAULT_AS_PARAMS, MCSS_STATE_NAMES
+
+   ! NorSand and MCSR
+   public :: norsand_model_t, norsand_from_props, norsand_params_t, norsand_state_t
+   public :: NORSAND_STATE_NAMES, NORSAND_NPROPS, NORSAND_NSTATEV
+   public :: mcsr_model_t, mcsr_from_props, mcsr_params_t, mcsr_state_t
+   public :: MCSR_STATE_NAMES, MCSR_NPROPS, MCSR_NSTATEV
 
    ! Bingham
    public :: bingham_params_t, bingham_from_props, bingham_update

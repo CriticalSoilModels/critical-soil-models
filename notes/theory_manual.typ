@@ -373,7 +373,7 @@ per Gauss point per increment in a real analysis (open).
 
 #table(
   columns: (auto, 1fr, 1fr),
-  table.header([], [*MCSR* (#code("src/models/mohr_coulomb_sr/mcsr_cutting_plane.f90"))], [*Legacy MCSS* (`MCSS_Ortiz_Simo_Integration`)]),
+  table.header([], [*MCSR* (#code("legacy/mohr_coulomb_sr/mcsr_cutting_plane.f90"))], [*Legacy MCSS* (`MCSS_Ortiz_Simo_Integration`)]),
   [$bold(n), bold(m), H$ per iteration], [Partly: the hardening derivative `a` and the dilatancy are frozen before the loop], [Yes],
   [State per iteration], [Only $M$ and the stress ratio], [Yes ($c, phi, psi$ from $bold(epsilon)^p$)],
   [Iteration cap], [Returns the unconverged stress silently], [Returns the unconverged stress silently; prints the iteration count on every call],
@@ -811,12 +811,30 @@ separate testing repo.
 
 = Mohr–Coulomb with strain-rate effects (MCSR): port #proposed <ch-mcsr>
 
-Status (2026-09-30): proposed, not started. This chapter records the legacy implementation, where it
-does not fit the architecture, the decisions needed before the port, and defects found while reading
-it. Legacy code is in #code("src/models/mohr_coulomb_sr/") (abbreviated `mcsr/` below); it is compiled but
-not reachable from `UMAT`. Source model: "Constitutive modelling of non-cohesive soils under high-strain
+Status (2026-12-26): *ported, not complete* (@sec-mcsr-port). The rest of this chapter was written on
+2026-09-30, before the port. Legacy code is in #code("legacy/mohr_coulomb_sr/") (abbreviated `mcsr/` below) and is
+no longer compiled. Source model: "Constitutive modelling of non-cohesive soils under high-strain
 rates", _Géotechnique_, doi 10.1680/jgeot.21.00192. *The equations below are read from the code; they have
 not been checked against the paper, which is not in the repository.*
+
+== What was ported, and what is missing (2026-12-26) <sec-mcsr-port>
+
+GitHub's `main` had a port to an older interface. It was the starting point, but was checked against the
+legacy code. The choices below follow the proposals in @sec-mcsr-decisions and are #proposed until confirmed.
+- Strain rate enters through `mcsr_update_rate(params, state, sig, deps, dt)`, called once before `integrate_stress`
+  (`model%update_rate`; the UMAT does it).
+- $M(theta)$ is evaluated at the current stress, so $F$ and its gradient agree; the state holds $D$, not $eta_y$.
+- The dilatancy follows the *accumulated* plastic strain, as in MCSS.
+- $I$ is never below $I_0$. On `main`, a strain rate of zero gave $G = 0$.
+- The sign of $partial F \/ partial theta$ is corrected (finite differences agree).
+
+*Missing or open.*
+- The viscous terms inside the plastic multiplier, in both formulations. `PROPS(15)` has no effect.
+- $M(theta)$ makes extension 25% stronger than compression. The author's published code (the paper's
+  supplement, in Zotero) has the same formula and Lode sign, so it is not a porting slip. The paper itself has not been read.
+- $I$ is not dimensionless. $|p|$ is kept above 1 kPa in $I$ so it stays finite; that value is a guess.
+- `D_min` is negative for a soil that dilates: a positive value weakens it. The tests on `main` used $+0.3$.
+- No treatment of tensile mean stress.
 
 == Legacy model as implemented <sec-mcsr-legacy>
 
@@ -928,6 +946,46 @@ Also logged in @sec-bug-log.
 + The paper (doi 10.1680/jgeot.21.00192): needed to check @mcsr-M, the definition of $I$, and which viscous
   formulation (Olzak & Perzyna or Wang) is intended.
 + Decisions 1–4 above.
+
+= NorSand: port <ch-norsand>
+
+Status (2026-12-26): *ported, not complete.* Code: #code("src/models/norsand/"), equations in the header of
+#code("norsand_functions.f90"). Starting points: the port on GitHub's `main` and the original
+(#code("legacy/norsand/umat_norsand_legacy.f90"), L. E. Zambrano-Cruzatty). Reference: Jefferies and Shuttle (2005), Table 1,
+#link("https://doi.org/10.1061/40771(169)9")[doi 10.1061/40771(169)9] (pages 209--216 read).
+
+*Interface.* The stiffness depends on the current stress, so `csm_model_t` has a new procedure `pre_step(state, sig)`,
+which does nothing unless a model overrides it. The integrators call it whenever the stress has changed. The initial $p_i$
+also depends on the stress; the first `pre_step` sets it so that the stress is on the yield surface, times $R$.
+
+== Corrected relative to `main`
+
+- *Lode angle.* The original measures it with the opposite sign. `main` kept its formula but used this
+  library's angle, so triaxial compression got the extension strength.
+- *Initial state.* $p_i$ was never set, so from a `STATEV` of zeros the model could not yield.
+- *$H$.* The dependence of $M_i$ on $psi_i$ was left out. The tests on `main` used $N = 0$ and $chi = 0$, which hides it.
+- *$H(psi)$* uses $psi$ at $p$, as in the original, not at $p_i$.
+- *Flow direction.* The Lode angle term is left out of $bold(m)$ (not of $bold(n)$). With it, the stress is drawn to the corner of the
+  surface at triaxial compression, where $partial F \/ partial bold(sigma)$ is not defined, and Euler and the cutting plane converged to
+  answers 3% apart. Without it, the dilatancy is $M_i - q \/ |p|$ at every Lode angle, as in Table 1. The original
+  also has no such term in effect (its condition on $cos 3 theta$ is reversed). All three integrators now agree.
+- *Rounding.* Near triaxial compression the Lode angle carries an error of about $10^(-8)$, enough to keep $F$ above
+  the tolerance. `snap_lode` puts such an angle on the corner.
+
+== Missing or open <sec-norsand-missing>
+
+- The *internal cap* of Table 1, which limits how far dense sand can unload or dilate without yielding.
+- Strain-rate effects, the partial drainage term $S$, and softening under principal stress rotation.
+- The void ratio follows only the plastic volume change, as on `main`; the elastic part is ignored.
+- Tensile mean stress: there is no yield surface there. In MPM, particles can get there.
+- $M(theta)$ is the original code's, not the average of Table 1; $M_i$ has the factor $N chi_i$ that Table 1 lacks.
+- Not compared with test data. Figure 7 of the paper (Erksak sand) is a candidate.
+
+== Evidence
+
+#code("test/test_norsand_suite.f90"): finite differences of $F$ and $H$ with all terms active; loose and dense samples sheared at constant
+volume end at $q \/ |p| = M_"tc" = 1.250$ (compression) and $3 M_"tc" \/ (3 + M_"tc") = 0.882$ (extension) with $psi_i -> 0$; the integrators
+converge to one answer.
 
 = Bingham viscoplastic fluid #tested <ch-bingham>
 
@@ -1118,6 +1176,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [12-16], [Implicit return Jacobian by finite differences (forward in the solver, central for the tangent); no second derivatives required from models], [Works for every model now; exact Jacobian (fortad) to follow and be checked against it], [@sec-implicit], [`5479975`],
   [12-26], [State is an argument: `integrate_stress(model, sig, state, deps, method)`, `state` a flat array of `model%n_state()` numbers owned by the caller, started by `model%initial_state(state)`. The model holds parameters only and is `intent(in)` everywhere. `snapshot`, `restore`, `mcss_load_state`, `mcss_save_state` removed; `STATEV` is passed as it is], [User decision, for fortMPM: one model per material serves many particles (and threads), without loading and unloading. Results identical to the last digit in all integrators; time per call between 5% more and 20% less], [@sec-statev], [—],
   [12-26], [fortnum comes from our fork, `CriticalSoilModels/fortnum`, without the line `openmp = "*"`], [LFortran does not support `!$omp declare target` (issue 18847); the fork is updated by merging upstream], [@sec-implicit], [—],
+  [12-26], [NorSand and MCSR ported; `pre_step(state, sig)` added to `csm_model_t`], [Stress-dependent stiffness; no effect on MCSS], [@ch-norsand, @sec-mcsr-port], [—],
 )
 
 == Bugs <sec-bug-log>

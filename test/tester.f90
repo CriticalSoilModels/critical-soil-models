@@ -4,8 +4,6 @@ program tester
     use testdrive, only : run_testsuite, new_testsuite, testsuite_type, &
       & select_suite, run_selected, get_argument, test_failed, init_color_output
   
-    use mod_test_yield_function, only : collect_yield_function_suite
-    use mod_test_plastic_potential_suite, only: collect_plastic_potential_suite
     use mod_test_linear_elastic_suite, only: collect_linear_elastic_suite
     use mod_test_cmname_parser_suite,   only: collect_cmname_parser_suite
     use mod_test_mcss_functions_suite, only: collect_mcss_functions_suite
@@ -17,6 +15,8 @@ program tester
     use mod_test_tangent_suite, only: collect_tangent_suite
     use mod_test_implicit_return_suite, only: collect_implicit_return_suite
     use mod_test_capi_suite, only: collect_capi_suite
+    use mod_test_norsand_suite, only: collect_norsand_suite
+    use mod_test_mcsr_suite, only: collect_mcsr_suite
     implicit none
     integer :: stat, is
     
@@ -30,8 +30,6 @@ program tester
   
     ! Make a list of the test suites from the differnt modules
     testsuites = [ &
-      new_testsuite("test_yield_function", collect_yield_function_suite), &
-      new_testsuite("test_plastic_potential", collect_plastic_potential_suite), &
       new_testsuite("test_linear_elastic",   collect_linear_elastic_suite), &
       new_testsuite("test_cmname_parser",    collect_cmname_parser_suite),  &
       new_testsuite("test_mcss_functions",  collect_mcss_functions_suite), &
@@ -42,7 +40,9 @@ program tester
       new_testsuite("test_bingham", collect_bingham_suite), &
       new_testsuite("test_tangent", collect_tangent_suite), &
       new_testsuite("test_implicit_return", collect_implicit_return_suite), &
-      new_testsuite("test_capi", collect_capi_suite) &
+      new_testsuite("test_capi", collect_capi_suite), &
+      new_testsuite("test_norsand", collect_norsand_suite), &
+      new_testsuite("test_mcsr", collect_mcsr_suite) &
       ]
     ! Make the output colorful
     call init_color_output(.True.)

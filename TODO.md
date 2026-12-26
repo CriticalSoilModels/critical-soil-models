@@ -118,6 +118,6 @@ The model is ported as a direct update (`src/models/bingham/`, `bingham_update`)
 
 ## Longer term
 
-- Pull NorSand into the new architecture (currently legacy only)
+- Complete NorSand and MCSR: see "Missing or open" in their chapters of notes/theory_manual.typ
 - Set up CI/CD (GitHub Actions with `fpm test`)
 - Extract invariants library to its own fpm dependency once signatures are stable

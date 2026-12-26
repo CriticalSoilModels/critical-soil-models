@@ -33,6 +33,7 @@ module mod_csm_model
       procedure(n_state_iface),       deferred :: n_state
       procedure(initial_state_iface), deferred :: initial_state
       procedure(state_names_iface),   deferred :: state_names
+      procedure :: pre_step              => csm_pre_step
       procedure :: elastoplastic_tangent => csm_elastoplastic_tangent
    end type csm_model_t
 
@@ -136,6 +137,15 @@ module mod_csm_model
 
 contains
 
+   subroutine csm_pre_step(self, state, sig)
+      !! Bring the state variables that depend on the current stress up to date, e.g.
+      !! pressure-dependent moduli. The integrators call it before elastic_stiffness and
+      !! update_hardening, whenever the stress has changed. Default: nothing to do.
+      class(csm_model_t), intent(in)    :: self
+      real(wp),           intent(inout) :: state(:)   !! n_state() values
+      real(wp),           intent(in)    :: sig(6)     !! Current stress [kPa]
+   end subroutine csm_pre_step
+
    subroutine csm_elastoplastic_tangent(self, sig, state, ftol, stiff_ep)
       !! Continuum elastoplastic tangent at the current stress and state, for a
       !! Newton solver. Call after integrating the increment, with the end stress.
@@ -150,17 +160,21 @@ contains
       real(wp),           intent(out) :: stiff_ep(6,6) !! Tangent d(sig)/d(eps) [kPa]
 
       real(wp) :: stiff_e(6,6), n_vec(6), m_vec(6), H
+      real(wp) :: q(size(state))   ! state brought up to date with sig
       logical  :: is_singular
 
-      stiff_e = self%elastic_stiffness(state)
-      if (self%yield_fn(sig, state) < -ftol) then
+      q = state
+      call self%pre_step(q, sig)
+
+      stiff_e = self%elastic_stiffness(q)
+      if (self%yield_fn(sig, q) < -ftol) then
          stiff_ep = stiff_e
          return
       end if
 
-      n_vec = self%flow_rule(sig, state)
-      m_vec = self%plastic_potential(sig, state)
-      H     = self%hardening_modulus(sig, state, m_vec)
+      n_vec = self%flow_rule(sig, q)
+      m_vec = self%plastic_potential(sig, q)
+      H     = self%hardening_modulus(sig, q, m_vec)
       call continuum_tangent(stiff_e, n_vec, m_vec, H, stiff_ep, is_singular)
 
       if (is_singular) then

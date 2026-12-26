@@ -79,6 +79,7 @@ contains
       ! -----------------------------------------------------------------------
       ! Elastic predictor; an elastic step ends here
       ! -----------------------------------------------------------------------
+      call model%pre_step(state, sig)
       ctx%stiff_e   = model%elastic_stiffness(state)
       ctx%sig_trial = sig + matmul(ctx%stiff_e, deps)
 
@@ -123,6 +124,7 @@ contains
       ! -----------------------------------------------------------------------
       sig = ctx%s * x(1:6)
       m_vec = model%plastic_potential(sig, state)
+      call model%pre_step(state, sig)
       call model%update_hardening(state, plastic_multiplier(ctx, x) * m_vec)
 
       if (present(stiff_alg)) call algorithmic_tangent(ctx, x, stiff_alg)
@@ -156,6 +158,7 @@ contains
          dlambda = plastic_multiplier(ctx, x)
          allocate(q, source=ctx%state)
          m_vec = ctx%model%plastic_potential(sig, q)            ! at q_n
+         call ctx%model%pre_step(q, sig)                        ! stress-dependent part at sig
          call ctx%model%update_hardening(q, dlambda * m_vec)    ! q_n -> q
          r(1:6) = (sig - ctx%sig_trial + dlambda * matmul(ctx%stiff_e, m_vec)) / ctx%s
          r(7)   = ctx%model%yield_fn(sig, q) / ctx%s

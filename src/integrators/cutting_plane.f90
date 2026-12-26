@@ -47,6 +47,7 @@ contains
       ! -----------------------------------------------------------------------
       ! Elastic predictor; an elastic step ends here
       ! -----------------------------------------------------------------------
+      call model%pre_step(state, sig)
       stiff_e = model%elastic_stiffness(state)
       sig     = sig + matmul(stiff_e, deps)
 
@@ -58,6 +59,7 @@ contains
       ! -----------------------------------------------------------------------
       do iter = 1, p%max_return_iters
          ! Elastic moduli at the current iterate (Ortiz & Simo allow them to vary)
+         call model%pre_step(state, sig)
          stiff_e = model%elastic_stiffness(state)
          n_vec   = model%flow_rule(sig, state)
          m_vec   = model%plastic_potential(sig, state)
