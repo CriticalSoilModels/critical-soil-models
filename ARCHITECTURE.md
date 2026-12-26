@@ -332,6 +332,9 @@ src/
 ├── core/                          ← framework only: abstract base type
 │   └── csm_model.f90
 │
+├── capi/                          ← bind(C) layer for external tools (csm.jl); wraps the
+│   └── csm_capi_mcss.f90             pure functions, plus integrate_stress
+│
 ├── integrators/                   ← generic integrators, no model-specific code
 │   ├── euler_substep.f90
 │   └── cutting_plane.f90          ← future
