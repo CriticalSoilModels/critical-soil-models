@@ -10,9 +10,10 @@
 ! class layer. csm_mcss_integrate is the exception: it runs integrate_stress, which needs
 ! the class layer (mcss_model_t), so the integrators can be compared as they are used.
 !
-! Integration failure is still `error stop` inside the integrators, which ends the calling
+! Integration failure still ends in `error stop` through this interface, which ends the calling
 ! process (a Julia session included). Callers that fuzz the integrators should run them in a
-! subprocess. Changing that to a returned status is open (decision log, 09-27).
+! subprocess. integrate_stress can return a status code now (mod_integrator_status); passing it on from
+! here is open.
 
 module mod_csm_capi_mcss
    use, intrinsic :: iso_c_binding, only: c_double, c_int

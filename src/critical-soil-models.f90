@@ -34,6 +34,8 @@ module critical_soil_models
    ! Stress integration
    use mod_integrate_stress,     only: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, &
                                        INTEGRATION_IMPLICIT
+   use mod_integrator_status,    only: status_message, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, &
+                                       CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION, CSM_NOT_FINITE, CSM_NO_TANGENT
    use mod_euler_substep,        only: euler_substep
    use mod_cutting_plane,        only: cutting_plane
    use mod_implicit_return,      only: implicit_return
@@ -89,6 +91,8 @@ module critical_soil_models
    ! Stress integration
    public :: integrate_stress, INTEGRATION_EULER, INTEGRATION_CUTTING_PLANE, INTEGRATION_IMPLICIT
    public :: euler_substep, cutting_plane, implicit_return
+   public :: status_message, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, CSM_SOFTENING_TOO_STEEP
+   public :: CSM_NO_INTERSECTION, CSM_NOT_FINITE, CSM_NO_TANGENT
    public :: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
    public :: DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH
    public :: DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS, DEFAULT_MAX_RETURN_ITERS

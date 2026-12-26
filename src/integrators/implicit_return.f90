@@ -25,12 +25,16 @@
 ! with J_x by central differences at the converged root (fortnum multiroot_jvp,
 ! one solve per strain component). dsig/ddeps = s dx(1:6)/ddeps.
 !
+! A failed increment leaves stress and state as they were and returns a status code; without the status
+! argument it stops the program (mod_integrator_status).
+!
 ! Derivation, choices and evidence: notes/theory_manual.typ, "Implicit return".
 
 module mod_implicit_return
    use mod_csm_kinds,         only: wp
    use mod_csm_model,         only: csm_model_t
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS
+   use mod_integrator_status, only: finish_increment, CSM_OK, CSM_NO_RETURN, CSM_NO_TANGENT
    use fortnum_multiroot,     only: multiroot_hybrids, multiroot_jvp
    use fortnum_status,        only: fortnum_status_t, status_ok
    implicit none
@@ -55,26 +59,44 @@ module mod_implicit_return
 
 contains
 
-   subroutine implicit_return(model, sig, state, deps, iparams, stiff_alg)
+   subroutine implicit_return(model, sig, state, deps, iparams, stiff_alg, status)
       class(csm_model_t),        intent(in)           :: model
       real(wp),                  intent(inout)        :: sig(6)          !! Updated in place [kPa]
       real(wp),                  intent(inout)        :: state(:)        !! State variables, updated in place
       real(wp),                  intent(in)           :: deps(6)         !! Strain increment (internal convention) [-]
       type(integrator_params_t), intent(in), optional :: iparams
-      real(wp),                  intent(out), optional :: stiff_alg(6,6) !! Algorithmic tangent dsig/ddeps [kPa]
+      real(wp),                  intent(out), optional :: stiff_alg(6,6) !! Algorithmic tangent dsig/ddeps [kPa]; zero on failure
+      integer,                   intent(out), optional :: status         !! CSM_OK or the reason it failed; absent: stops on failure
 
-      type(integrator_params_t) :: p
-      type(implicit_ctx_t)      :: ctx
-      type(fortnum_status_t)    :: status
-      real(wp) :: x0(N_UNKNOWNS), x(N_UNKNOWNS), r(N_UNKNOWNS)
-      real(wp) :: n_vec(6), m_vec(6), H, denominator, dlambda0, F_trial
-      character(len=300) :: msg
+      real(wp) :: sig_start(6), state_start(size(state))
+      integer  :: code
 
+      sig_start   = sig
+      state_start = state
+      if (present(stiff_alg)) stiff_alg = 0.0_wp
       if (present(iparams)) then
-         p = iparams
+         call solve_increment(model, sig, state, deps, iparams, code, stiff_alg)
       else
-         p = DEFAULT_INTEGRATOR_PARAMS
+         call solve_increment(model, sig, state, deps, DEFAULT_INTEGRATOR_PARAMS, code, stiff_alg)
       end if
+      call finish_increment(code, "implicit_return", sig_start, state_start, sig, state, status)
+   end subroutine implicit_return
+
+   subroutine solve_increment(model, sig, state, deps, p, code, stiff_alg)
+      !! The integration itself. On failure it returns at once, with sig and state part-way.
+      class(csm_model_t),        intent(in)    :: model
+      real(wp),                  intent(inout) :: sig(6), state(:)
+      real(wp),                  intent(in)    :: deps(6)
+      type(integrator_params_t), intent(in)    :: p
+      integer,                   intent(out)   :: code
+      real(wp),                  intent(inout), optional :: stiff_alg(6,6)
+
+      type(implicit_ctx_t)   :: ctx
+      type(fortnum_status_t) :: solver
+      real(wp) :: x0(N_UNKNOWNS), x(N_UNKNOWNS)
+      real(wp) :: n_vec(6), m_vec(6), H, denominator, dlambda0, F_trial
+
+      code = CSM_OK
 
       ! -----------------------------------------------------------------------
       ! Elastic predictor; an elastic step ends here
@@ -109,15 +131,13 @@ contains
       x0(1:6) = (ctx%sig_trial - dlambda0 * matmul(ctx%stiff_e, m_vec)) / ctx%s
       x0(7)   = dlambda0 * ctx%d / ctx%s
 
-      call multiroot_hybrids(residual, N_UNKNOWNS, x0, x, status, &
+      call multiroot_hybrids(residual, N_UNKNOWNS, x0, x, solver, &
                              ftol=p%ftol / ctx%s, max_iter=p%max_return_iters, ctx=ctx)
-      if (.not. status_ok(status)) then
-         call residual(x, r, ctx)
-         write(msg, '("implicit_return: ", a, " (|R|_inf = ", es10.3, ")")') &
-            trim(status%msg), maxval(abs(r))
-         error stop trim(msg)
+      ! A root with a negative plastic multiplier is not a return either
+      if (.not. status_ok(solver) .or. x(7) < 0.0_wp) then
+         code = CSM_NO_RETURN
+         return
       end if
-      if (x(7) < 0.0_wp) error stop "implicit_return: negative plastic multiplier at the root"
 
       ! -----------------------------------------------------------------------
       ! Accept: stress and state at the root
@@ -127,8 +147,8 @@ contains
       call model%pre_step(state, sig)
       call model%update_hardening(state, plastic_multiplier(ctx, x) * m_vec)
 
-      if (present(stiff_alg)) call algorithmic_tangent(ctx, x, stiff_alg)
-   end subroutine implicit_return
+      if (present(stiff_alg)) call algorithmic_tangent(ctx, x, stiff_alg, code)
+   end subroutine solve_increment
 
    ! --------------------------------------------------------------------------
    ! Residual, in the scaled variables
@@ -171,16 +191,19 @@ contains
    ! Algorithmic tangent
    ! --------------------------------------------------------------------------
 
-   subroutine algorithmic_tangent(ctx, x, stiff_alg)
+   subroutine algorithmic_tangent(ctx, x, stiff_alg, code)
       type(implicit_ctx_t), intent(in)  :: ctx
       real(wp),             intent(in)  :: x(N_UNKNOWNS)
       real(wp),             intent(out) :: stiff_alg(6,6)
+      integer,              intent(out) :: code
 
       real(wp) :: jac_x(N_UNKNOWNS, N_UNKNOWNS), r_deps(N_UNKNOWNS, 6)
       real(wp) :: dx(N_UNKNOWNS), tp(6)
       type(fortnum_status_t) :: status
       integer :: j
 
+      code      = CSM_OK
+      stiff_alg = 0.0_wp
       call central_jacobian(ctx, x, jac_x)
 
       r_deps        = 0.0_wp
@@ -190,7 +213,11 @@ contains
          tp    = 0.0_wp
          tp(j) = 1.0_wp
          call multiroot_jvp(jac_x, r_deps, tp, dx, status)
-         if (.not. status_ok(status)) error stop "implicit_return: tangent: "//trim(status%msg)
+         if (.not. status_ok(status)) then
+            code      = CSM_NO_TANGENT
+            stiff_alg = 0.0_wp
+            return
+         end if
          stiff_alg(:, j) = ctx%s * dx(1:6)
       end do
    end subroutine algorithmic_tangent

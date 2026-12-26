@@ -18,6 +18,7 @@ program tester
     use mod_test_norsand_suite, only: collect_norsand_suite
     use mod_test_abbo_sloan_presets_suite, only: collect_abbo_sloan_presets_suite
     use mod_test_mcsr_suite, only: collect_mcsr_suite
+    use mod_test_integrator_status_suite, only: collect_integrator_status_suite
     implicit none
     integer :: stat, is
     
@@ -44,7 +45,8 @@ program tester
       new_testsuite("test_capi", collect_capi_suite), &
       new_testsuite("test_norsand", collect_norsand_suite), &
       new_testsuite("test_abbo_sloan_presets", collect_abbo_sloan_presets_suite), &
-      new_testsuite("test_mcsr", collect_mcsr_suite) &
+      new_testsuite("test_mcsr", collect_mcsr_suite), &
+      new_testsuite("test_integrator_status", collect_integrator_status_suite) &
       ]
     ! Make the output colorful
     call init_color_output(.True.)

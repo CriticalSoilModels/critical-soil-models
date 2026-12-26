@@ -1,7 +1,8 @@
 ! Generic modified Euler integrator with automatic substepping and error control.
 ! Knows nothing about any specific model — calls only the deferred procedures
 ! defined in csm_model_t.
-! Pure: may be called inside do concurrent. A failure is an error stop, which pure procedures may use.
+! Pure: may be called inside do concurrent. A failed increment leaves stress and state as they were and
+! returns a status code; without the status argument it stops the program (mod_integrator_status).
 
 module mod_euler_substep
    use mod_csm_kinds, only: wp
@@ -10,6 +11,8 @@ module mod_euler_substep
    use mod_integrator_params, only: integrator_params_t, DEFAULT_INTEGRATOR_PARAMS, &
                                     DEFAULT_MAX_SUBSTEPS, DEFAULT_MAX_GROWTH, &
                                     DEFAULT_MAX_DRIFT_ITERS, DEFAULT_MAX_INTERSECTION_ITERS
+   use mod_integrator_status, only: finish_increment, CSM_OK, CSM_MAX_SUBSTEPS, CSM_NO_RETURN, &
+                                    CSM_SOFTENING_TOO_STEEP, CSM_NO_INTERSECTION
    implicit none
    private
 
@@ -33,14 +36,37 @@ module mod_euler_substep
 
 contains
 
-   pure subroutine euler_substep(model, sig, state, deps, iparams)
+   pure subroutine euler_substep(model, sig, state, deps, iparams, status)
       class(csm_model_t),      intent(in)    :: model
       real(wp),                intent(inout) :: sig(6)    ! updated in place
       real(wp),                intent(inout) :: state(:)  ! state variables, updated in place
       real(wp),                intent(in)    :: deps(6)   ! strain increment (internal convention)
       type(integrator_params_t), intent(in), optional :: iparams
+      integer,                 intent(out), optional :: status   ! CSM_OK or the reason it failed; absent: stops on failure
 
-      type(integrator_params_t) :: p
+      real(wp) :: sig_start(6), state_start(size(state))
+      integer  :: code
+
+      sig_start   = sig
+      state_start = state
+      if (present(iparams)) then
+         call substep_increment(model, sig, state, deps, iparams, code)
+      else
+         call substep_increment(model, sig, state, deps, DEFAULT_INTEGRATOR_PARAMS, code)
+      end if
+      call finish_increment(code, "euler_substep", sig_start, state_start, sig, state, status)
+   end subroutine euler_substep
+
+   ! ---------------------------------------------------------------------------
+   ! The integration itself. On failure it returns at once, with sig and state part-way
+   ! ---------------------------------------------------------------------------
+   pure subroutine substep_increment(model, sig, state, deps, p, code)
+      class(csm_model_t),        intent(in)    :: model
+      real(wp),                  intent(inout) :: sig(6), state(:)
+      real(wp),                  intent(in)    :: deps(6)
+      type(integrator_params_t), intent(in)    :: p
+      integer,                   intent(out)   :: code
+
       real(wp) :: stiff_e(6,6), stiff_e_2(6,6)
       real(wp) :: sig_tr(6), F
       real(wp) :: alpha_ep
@@ -51,11 +77,7 @@ contains
       logical  :: step_failed
       integer  :: n_attempts
 
-      if (present(iparams)) then
-         p = iparams
-      else
-         p = DEFAULT_INTEGRATOR_PARAMS
-      end if
+      code = CSM_OK
 
       ! -----------------------------------------------------------------------
       ! 1. Elastic predictor
@@ -76,7 +98,8 @@ contains
       ! -----------------------------------------------------------------------
       ! 3. Find elastic/plastic split alpha_ep in [0,1]
       ! -----------------------------------------------------------------------
-      call find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep)
+      call find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep, code)
+      if (code /= CSM_OK) return
 
       sig     = sig + alpha_ep * matmul(stiff_e, deps)
       deps_ep = (1.0_wp - alpha_ep) * deps
@@ -95,20 +118,23 @@ contains
          ! dt_min is exactly the case this guard must catch.
          n_attempts = n_attempts + 1
          if (n_attempts > p%max_substeps) then
-            error stop "euler_substep: max_substeps exceeded before reaching the end of the increment"
+            code = CSM_MAX_SUBSTEPS
+            return
          end if
 
          sig_t = sig
          call model%pre_step(state, sig_t)
          stiff_e = model%elastic_stiffness(state)
 
-         call euler_step(model, sig_t, state, deps_ep*dt_sub, stiff_e, dsig_1, deps_p1)
+         call euler_step(model, sig_t, state, deps_ep*dt_sub, stiff_e, dsig_1, deps_p1, code)
+         if (code /= CSM_OK) return
 
          saved = state
          call model%update_hardening(state, deps_p1)
          call model%pre_step(state, sig_t + dsig_1)
          stiff_e_2 = model%elastic_stiffness(state)
-         call euler_step(model, sig_t + dsig_1, state, deps_ep*dt_sub, stiff_e_2, dsig_2, deps_p2)
+         call euler_step(model, sig_t + dsig_1, state, deps_ep*dt_sub, stiff_e_2, dsig_2, deps_p2, code)
+         if (code /= CSM_OK) return
          state = saved
 
          err_rel = 0.5_wp * norm2(dsig_1 - dsig_2) &
@@ -123,7 +149,10 @@ contains
             call model%update_hardening(state, 0.5_wp * (deps_p1 + deps_p2))
 
             F = model%yield_fn(sig, state)
-            if (abs(F) > p%ftol) call correct_drift(model, sig, state, stiff_e, p)
+            if (abs(F) > p%ftol) then
+               call correct_drift(model, sig, state, stiff_e, p, code)
+               if (code /= CSM_OK) return
+            end if
 
             t_sub = t_sub + dt_sub
 
@@ -139,19 +168,24 @@ contains
 
       end do
 
-   end subroutine euler_substep
+   end subroutine substep_increment
 
    ! ---------------------------------------------------------------------------
    ! Single explicit Euler stress increment
    ! ---------------------------------------------------------------------------
-   pure subroutine euler_step(model, sig, state, deps_sub, stiff_e, dsig, deps_p)
+   pure subroutine euler_step(model, sig, state, deps_sub, stiff_e, dsig, deps_p, code)
       class(csm_model_t), intent(in)  :: model
       real(wp),           intent(in)  :: sig(6), state(:), deps_sub(6), stiff_e(6,6)
       real(wp),           intent(out) :: dsig(6), deps_p(6)
+      integer,            intent(out) :: code
 
       real(wp) :: dF_by_dsig(6), dg_plas_by_dsig(6), dlambda
       real(wp) :: stiff_e_dG(6), dF_stiff_e(6)
       real(wp) :: H, n_De_m, denominator
+
+      code   = CSM_OK
+      dsig   = 0.0_wp
+      deps_p = 0.0_wp
 
       dF_by_dsig      = model%flow_rule(sig, state)
       dg_plas_by_dsig = model%plastic_potential(sig, state)
@@ -170,7 +204,8 @@ contains
       n_De_m      = dot_product(dF_stiff_e, dg_plas_by_dsig)
       denominator = n_De_m - H
       if (abs(denominator) <= TANGENT_SINGULAR_TOL * abs(n_De_m)) then
-         error stop "euler_step: n.De.m - H is zero (softening as steep as the elastic response)"
+         code = CSM_SOFTENING_TOO_STEEP
+         return
       end if
       dlambda     = dot_product(dF_stiff_e, deps_sub) / denominator
       if (denominator > 0.0_wp) dlambda = max(dlambda, 0.0_wp)
@@ -184,22 +219,24 @@ contains
    ! elastic step is elastic and the rest plastic. Caller guarantees the trial
    ! stress sig + dsig_e is outside the surface.
    ! ---------------------------------------------------------------------------
-   pure subroutine find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep)
+   pure subroutine find_yield_intersection(model, sig, state, deps, stiff_e, p, alpha_ep, code)
       class(csm_model_t),        intent(in)  :: model
       real(wp),                  intent(in)  :: sig(6), state(:), deps(6), stiff_e(6,6)
       type(integrator_params_t), intent(in)  :: p
       real(wp),                  intent(out) :: alpha_ep
+      integer,                   intent(out) :: code
 
       real(wp) :: dsig_e(6), n_vec(6)
       real(wp) :: F0, F1, cos_angle
 
+      code   = CSM_OK
       dsig_e = matmul(stiff_e, deps)
       F0     = model%yield_fn(sig, state)
       F1     = model%yield_fn(sig + dsig_e, state)
 
       ! Start inside the surface: the crossing is bracketed by [0, 1]
       if (F0 < -p%ftol) then
-         alpha_ep = pegasus(model, sig, state, dsig_e, 0.0_wp, F0, 1.0_wp, F1, p)
+         call pegasus(model, sig, state, dsig_e, 0.0_wp, F0, 1.0_wp, F1, p, alpha_ep, code)
          return
       end if
 
@@ -214,10 +251,10 @@ contains
 
       ! Elastic unloading followed by reloading within the same step: find the
       ! point where the path re-crosses the surface.
-      alpha_ep = find_reentry(model, sig, state, dsig_e, p)
+      call find_reentry(model, sig, state, dsig_e, p, alpha_ep, code)
    end subroutine find_yield_intersection
 
-   pure function find_reentry(model, sig, state, dsig_e, p) result(alpha_ep)
+   pure subroutine find_reentry(model, sig, state, dsig_e, p, alpha_ep, code)
       !! Path starts on the surface, dips inside, and ends outside. Scan for the
       !! first outside point and the last inside point before it, then Pegasus on
       !! that bracket. If no inside point is resolved after MAX_SCAN_REFINE
@@ -225,11 +262,13 @@ contains
       class(csm_model_t),        intent(in) :: model
       real(wp),                  intent(in) :: sig(6), state(:), dsig_e(6)
       type(integrator_params_t), intent(in) :: p
-      real(wp) :: alpha_ep
+      real(wp),                  intent(out) :: alpha_ep
+      integer,                   intent(out) :: code
 
       real(wp) :: a_lo, a_hi, da, a, Fa, a_prev, F_prev
       integer  :: refine, k
 
+      code = CSM_OK
       a_lo = 0.0_wp
       a_hi = 1.0_wp
 
@@ -246,7 +285,7 @@ contains
          end do
 
          if (F_prev < -p%ftol) then
-            alpha_ep = pegasus(model, sig, state, dsig_e, a_prev, F_prev, a, Fa, p)
+            call pegasus(model, sig, state, dsig_e, a_prev, F_prev, a, Fa, p, alpha_ep, code)
             return
          end if
 
@@ -256,19 +295,22 @@ contains
       end do
 
       alpha_ep = 0.0_wp
-   end function find_reentry
+   end subroutine find_reentry
 
-   pure function pegasus(model, sig, state, dsig_e, a0_in, F0_in, a1_in, F1_in, p) result(alpha)
+   pure subroutine pegasus(model, sig, state, dsig_e, a0_in, F0_in, a1_in, F1_in, p, alpha, code)
       !! Pegasus root of F(sig + alpha*dsig_e) = 0 on a bracket with F0 < 0 < F1.
       class(csm_model_t),        intent(in) :: model
       real(wp),                  intent(in) :: sig(6), state(:), dsig_e(6)
       real(wp),                  intent(in) :: a0_in, F0_in, a1_in, F1_in
       type(integrator_params_t), intent(in) :: p
-      real(wp) :: alpha
+      real(wp),                  intent(out) :: alpha
+      integer,                   intent(out) :: code
 
       real(wp) :: a0, a1, F0, F1, F_new
       integer  :: iter
 
+      code  = CSM_OK
+      alpha = 0.0_wp
       a0 = a0_in;  F0 = F0_in
       a1 = a1_in;  F1 = F1_in
 
@@ -284,8 +326,8 @@ contains
          a1 = alpha;  F1 = F_new
       end do
 
-      error stop "find_yield_intersection: Pegasus did not converge within max_intersection_iters"
-   end function pegasus
+      code = CSM_NO_INTERSECTION
+   end subroutine pegasus
 
    ! ---------------------------------------------------------------------------
    ! Drift correction: return the stress to the yield surface after a substep
@@ -296,12 +338,13 @@ contains
    ! not grow. Otherwise normal correction, stress only:
    !    sig -= F n / (n·n)
    ! ---------------------------------------------------------------------------
-   pure subroutine correct_drift(model, sig, state, stiff_e, p)
+   pure subroutine correct_drift(model, sig, state, stiff_e, p, code)
       class(csm_model_t),        intent(in)    :: model
       real(wp),                  intent(inout) :: sig(6)
       real(wp),                  intent(inout) :: state(:)
       real(wp),                  intent(in)    :: stiff_e(6,6)
       type(integrator_params_t), intent(in)    :: p
+      integer,                   intent(out)   :: code
 
       real(wp) :: F0, F_c, n_vec(6), m_vec(6), De_m(6), sig_c(6)
       real(wp) :: H, denominator, dlambda
@@ -309,6 +352,7 @@ contains
       logical  :: use_consistent
       integer  :: iter
 
+      code = CSM_OK
       do iter = 1, p%max_drift_iters
          call model%pre_step(state, sig)
          F0 = model%yield_fn(sig, state)
@@ -340,9 +384,7 @@ contains
          end if
       end do
 
-      if (abs(model%yield_fn(sig, state)) >= p%ftol) then
-         error stop "correct_drift: did not return to the yield surface within max_drift_iters"
-      end if
+      if (abs(model%yield_fn(sig, state)) >= p%ftol) code = CSM_NO_RETURN
    end subroutine correct_drift
 
 end module mod_euler_substep

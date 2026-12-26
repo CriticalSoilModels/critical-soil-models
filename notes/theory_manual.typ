@@ -51,7 +51,7 @@ or impractical. This shapes every layer. Recorded here 2026-09-30, from #code("A
 *CPU-only constructs in the current integrators* (acceptable on the research path; the flat GPU
 integrators must replace them):
 - `stdlib_logger` warnings in the cutting plane (@sec-cp-negative): I/O.
-- `error stop` on non-convergence (@sec-substep, @sec-drift, @sec-cutting-plane): a returned status is the GPU form,
+- Failure (@sec-status): the explicit integrators return a status code, but still `error stop` when called without the `status` argument. A returned status is the GPU form,
   which also fits returning `PNEWDT < 1` to the solver.
 
 *Considered and rejected (2026-09-30):* a root abstract type above `csm_model_t` with a type-bound
@@ -95,11 +95,11 @@ every field has a default:
   [`ftol`], [$10^(-8)$], [yield surface tolerance (MCSS: `PROPS(10)`)],
   [`stol`], [$10^(-4)$], [relative stress error tolerance per substep],
   [`dt_min`], [$10^(-9)$], [smallest pseudo-time substep (MCSS: `PROPS(12)`)],
-  [`max_substeps`], [1000], [substep *attempts*, accepted + rejected, before `error stop` (MCSS: `PROPS(11)`, 0 = default)],
+  [`max_substeps`], [1000], [substep *attempts*, accepted + rejected, before the increment fails (MCSS: `PROPS(11)`, 0 = default)],
   [`max_growth`], [2], [largest substep growth factor after an accepted step],
-  [`max_drift_iters`], [100], [drift-correction iterations before `error stop`],
-  [`max_intersection_iters`], [1000], [Pegasus iterations for the elastic–plastic split before `error stop` (legacy value)],
-  [`max_return_iters`], [1000], [cutting plane: return iterations before `error stop` (@sec-cutting-plane)],
+  [`max_drift_iters`], [100], [drift-correction iterations before the increment fails],
+  [`max_intersection_iters`], [1000], [Pegasus iterations for the elastic–plastic split before the increment fails (legacy value)],
+  [`max_return_iters`], [1000], [cutting plane: return iterations before the increment fails (@sec-cutting-plane)],
 )
 
 == Consistency condition and the hardening modulus $H$ <sec-consistency>
@@ -200,7 +200,7 @@ elastic-tangent iteration had jumped to a distant one. Open (@sec-bug-log).
               min(q, g_max) & "otherwise") $ <grow>
   with $q$ from @shrink evaluated with $max(R, 10^(-12))$ and $g_max$ = `max_growth`.
 + *Attempt cap* (line 94): every attempt, accepted or rejected, counts toward `max_substeps`. When
-  it is exceeded the integration stops with `error stop`. This is what catches a step that keeps
+  it is exceeded the increment fails (@sec-status). This is what catches a step that keeps
   failing at $Delta T_min$ (@shrink cannot shrink it further), which previously looped forever.
 
 == Why the growth cap
@@ -231,7 +231,7 @@ cap is about not wasting work and not over-trusting @err.
   (line 205) scans $N = 10$ points for the first outside point and the last inside point before it,
   refining the bracket up to 3 times, then runs Pegasus on it. If no inside point is resolved the
   excursion is below resolution and $alpha = 0$.
-- Pegasus (`pegasus`, line 246) stops with `error stop` after `max_intersection_iters`.
+- Pegasus (`pegasus`) fails after `max_intersection_iters` (@sec-status).
 
 *Why the direction at the start is enough.* The routine only receives the total strain increment
 $Delta bold(epsilon)$; the strain history *within* the increment is unknown. Like every UMAT, the integrator therefore
@@ -278,7 +278,7 @@ starts from $F_0 = F(bold(sigma), bold(kappa))$ and stops when $|F_0| < "ftol"$:
 + Otherwise restore the state and apply the *normal correction* (stress only):
   $ bold(sigma) arrow.l bold(sigma) - F_0 / (bold(n) dot bold(n)) bold(n) $
   The Voigt $bold(n)$ carries doubled shear entries, so to first order this changes $F$ by exactly $-F_0$.
-+ After `max_drift_iters` without reaching the surface: `error stop`.
++ After `max_drift_iters` without reaching the surface the increment fails (@sec-status).
 
 *Departures from the previous code and from legacy.* The previous `correct_drift` left $H$ out of the
 denominator and had neither the fallback nor a convergence check. The $d lambda >= 0$ condition is new
@@ -291,10 +291,32 @@ leaves the whole state unchanged.
 a coverage check, forcing the normal correction on every iteration (mutation) still passes all four,
 so the fallback returns to the surface and keeps the damage invariants.
 
+== Failed increments and status codes <sec-status>
+
+Every integrator has an optional last argument `status`, a plain integer. The codes are in `mod_integrator_status`;
+`status_message(status)` gives the text.
+
+#table(
+  columns: (auto, auto, 1fr),
+  table.header([*Code*], [*Name*], [*Meaning*]),
+  [0], [`CSM_OK`], [worked],
+  [1], [`CSM_MAX_SUBSTEPS`], [Euler: `max_substeps` attempts used up],
+  [2], [`CSM_NO_RETURN`], [the stress did not return to the yield surface (any integrator)],
+  [3], [`CSM_SOFTENING_TOO_STEEP`], [Euler: $bold(n) dot bold(D)^e bold(m) - H = 0$; cutting plane: $<= 0$],
+  [4], [`CSM_NO_INTERSECTION`], [Euler: Pegasus did not converge],
+  [5], [`CSM_NOT_FINITE`], [NaN or infinite stress or state],
+  [6], [`CSM_NO_TANGENT`], [implicit: algorithmic tangent not found],
+)
+
+- On failure stress and state go back to their values at the start of the increment.
+- Without `status` a failure is an `error stop`, as before. The UMATs still work this way.
+- The check for NaN is new (2026-12-26). NaN fails every comparison, so Euler used to accept such a step.
+- An integer rather than a derived type with a message, because the caller may keep one per particle and set it
+  inside a parallel loop.
+
 == Remaining gaps
 
-- Failure is an `error stop`, which ends the analysis. Returning a status so the UMAT can set
-  `PNEWDT < 1` (let the solver cut the step) is a possible later change.
+- The UMATs could use the status to set `PNEWDT < 1` (let the solver cut the step).
 - No test triggers the normal-correction fallback naturally; it is covered only by the mutation check.
 
 == Cutting-plane return #tested <sec-cutting-plane>
@@ -327,7 +349,7 @@ paper states consistency is restored at a quadratic rate (Fig. 2). Only first de
 - *Linear stress update.* The paper evaluates $bold(sigma) = bold(sigma)(bold(epsilon)^e, bold(q))$ from a possibly nonlinear elastic law;
   here the update is $bold(sigma) arrow.l bold(sigma) - Delta lambda bold(D)^e bold(m)$ with $bold(D)^e$ re-evaluated at each iterate. Identical for constant $bold(D)^e$ (MCSS).
 - *Failure modes, not addressed in the paper:* denominator $<= 0$ (softening exceeds the elastic
-  stiffness, line 71) and `max_return_iters` exceeded (line 93) both end with `error stop`.
+  stiffness, line 71) and `max_return_iters` exceeded (line 93) both fail the increment (@sec-status).
 - *Negative $Delta lambda$* is allowed and logged (@sec-cp-negative); the paper's Kuhn–Tucker condition (2b)
   requires $dot(gamma) >= 0$ but the iteration does not enforce it.
 
@@ -412,8 +434,8 @@ tolerance is $"ftol" \/ s$.
 region, forward-difference Jacobian, Broyden updates); success only when $||bold(R)||_infinity <= "ftol" \/ s$. Start from the
 first cutting-plane step $Delta lambda_0 = F^"tr" \/ (bold(n) dot bold(D)^e bold(m) - H)$ (zero if that denominator is not positive, line 106). No
 model supplies second derivatives: the Jacobian is by finite differences. Failure (iteration cap
-`max_return_iters` or stagnation) is `error stop` with the residual norm, as for the other integrators; a
-negative $Delta lambda$ at the root also stops (line 119).
+`max_return_iters` or stagnation) fails the increment, as for the other integrators; a
+negative $Delta lambda$ at the root also does (@sec-status).
 
 === Algorithmic tangent
 
@@ -805,7 +827,7 @@ total-strain softening law fails the cyclic test at the first reverse yielding (
 while the monotonic tests still pass, as expected, since the laws agree there; disabling drift
 correction fails all three with $|F| approx 1.2 times 10^(-6)$ kPa on the first plastic increments.
 
-Not yet covered here: the `max_substeps` `error stop`, which cannot be exercised in-process.
+The failures are covered by `test_integrator_status_suite.f90`, through the status codes (@sec-status).
 Plane stress is not supported (removed 2026-10-01). Stress-controlled (drained triaxial) paths are tested in a
 separate testing repo.
 
@@ -1178,6 +1200,7 @@ the decision or fixes the bug. Details stay in the section referenced.
   [12-26], [fortnum comes from our fork, `CriticalSoilModels/fortnum`, without the line `openmp = "*"`], [LFortran does not support `!$omp declare target` (issue 18847); the fork is updated by merging upstream], [@sec-implicit], [—],
   [12-26], [NorSand and MCSR ported; `pre_step(state, sig)` added to `csm_model_t`], [Stress-dependent stiffness; no effect on MCSS], [@ch-norsand, @sec-mcsr-port], [—],
   [12-26], [Model procedures, `euler_substep` and `cutting_plane` are `pure`; `integrate_stress` is not (log, and fortnum's solver in the implicit method)], [Side effects are caught by the compiler; the integrators can run in `do concurrent`], [@sec-cp-negative], [—],
+  [12-26], [Integrators return an optional integer `status`; a failed increment is undone; without `status` it is still an `error stop` (extends 09-27)], [A solver must be able to go on, or stop cleanly, when one of its points fails; integers can be set in parallel loops], [@sec-status], [—],
 )
 
 == Bugs <sec-bug-log>
