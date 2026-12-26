@@ -130,6 +130,7 @@ This installs the compilers, [fpm](https://fpm.fortran-lang.org/) (build tool), 
 
 > **Note:** the test suite is run locally with gfortran 15 and a development build of LFortran. Older LFortran
 > releases may not build it.
+> gfortran 13 or newer is needed: gfortran 12 crashes while compiling the tests.
 
 ---
 

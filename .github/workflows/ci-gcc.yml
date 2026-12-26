@@ -13,7 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gcc-version: [12, 13, 14]
+        # Not 12: it crashes (internal compiler error) on model%state_names() through class(csm_model_t).
+        gcc-version: [13, 14, 15]
 
     steps:
       - uses: actions/checkout@v4
